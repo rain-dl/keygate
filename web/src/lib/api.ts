@@ -302,6 +302,16 @@ export const portal = {
     del<{ status: string }>(
       `/portal/licenses/${encodeURIComponent(licenseKey)}/activations/${encodeURIComponent(activationId)}`,
     ),
+  // Offline-friendly registration and check tokens for standard licenses.
+  // The server issues the same signed token as /license/activate or
+  // /license/verify and returns a Base64 copy for transfer to the device.
+  registerDevice: (licenseKey: string, data: { identifier: string; label?: string; identifier_type?: string }) =>
+    post<PortalOfflineActivation>(`/portal/licenses/${encodeURIComponent(licenseKey)}/activations`, data),
+  generateCheckToken: (licenseKey: string, activationId: string) =>
+    post<PortalCheckToken>(
+      `/portal/licenses/${encodeURIComponent(licenseKey)}/activations/${encodeURIComponent(activationId)}/check-token`,
+      {},
+    ),
   listSeats: (licenseKey: string) => post<{ seats: Seat[] }>("/portal/seats", { license_key: licenseKey }),
   addSeat: (data: { license_key: string; email: string }) => post<Seat>("/portal/seats/add", data),
   removeSeat: (data: { license_key: string; seat_id: string }) =>
@@ -2137,6 +2147,31 @@ export interface PortalLicense extends License {
   cancel_scheduled?: boolean
   // What the license grants: the plan's features with its addons applied.
   features?: Entitlement[]
+}
+
+export interface PortalOfflineActivation {
+  status: string
+  license_id: string
+  valid_until?: string
+  device_seat_id?: string
+  token: string
+  token_base64: string
+  meta?: Record<string, unknown>
+}
+
+export interface PortalCheckToken {
+  status: string
+  plan_id: string
+  plan_name: string
+  valid_until?: string
+  updates_until?: string
+  features: Record<string, unknown>
+  token: string
+  token_base64: string
+  grace_days: number
+  meta?: Record<string, unknown>
+  external_customer_id?: string
+  external_workspace_id?: string
 }
 
 export interface Activation {

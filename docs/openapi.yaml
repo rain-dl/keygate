@@ -2853,6 +2853,84 @@ paths:
         "404":
           description: "`NOT_FOUND`: unknown key or not the user's license"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    post:
+      tags: [Portal]
+      summary: Register a device manually for offline activation
+      description: |
+        For a **standard** licensing plan on a product with device
+        activation (desktop or hybrid), registers an identifier chosen by
+        the customer so an offline machine can be activated from the
+        portal. Runs the same license service as
+        `POST /api/v1/license/activate` (lifecycle, activation limit,
+        device seats, webhooks and audit apply); a floating plan answers
+        `409 FLOATING_LICENSE`, and a SaaS product answers
+        `404 FEATURE_NOT_AVAILABLE`. Because the portal does not know the
+        device's network address, the public IP allowlist, per-IP seat
+        limit and brute-force lockout are not applied. The response
+        mirrors the activate result and adds `token_base64`, the standard
+        Base64 encoding of `token` for transfer to the offline client.
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PathLicenseKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier]
+              properties:
+                identifier:
+                  type: string
+                  maxLength: 256
+                  description: Device identifier to register; trimmed.
+                identifier_type:
+                  type: string
+                  enum: [device, user]
+                  default: device
+                label:
+                  type: string
+                  maxLength: 256
+                nonce:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9_-]+$"
+      responses:
+        "200":
+          description: Registered (or already registered), with a signed token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, enum: [activated, already_activated] }
+                      license_id: { type: string, format: uuid }
+                      valid_until: { type: string, format: date-time }
+                      device_seat_id: { type: string }
+                      token:
+                        type: string
+                        description: Ed25519-signed token, same format as /license/activate
+                      token_base64:
+                        type: string
+                        description: Standard Base64 (with padding) of `token`
+                      meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400":
+          description: "`BAD_REQUEST`: missing/blank identifier or invalid identifier_type, label or nonce"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "401":
+          $ref: "#/components/responses/SessionRequired"
+        "404":
+          description: "`NOT_FOUND`: unknown key or not the user's license; `FEATURE_NOT_AVAILABLE`: product has no device activation"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "`FLOATING_LICENSE`, `ACTIVATION_LIMIT`, `DEVICE_HELD`, `DEVICE_SEAT_EXPIRED`, `DEVICE_SEAT_REVOKED`, `DEVICE_SEAT_NOT_CONFIGURED` or `ACTIVATION_SCOPE_CHANGED`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /portal/licenses/{license_key}/activations/{activation_id}:
     delete:
@@ -2886,6 +2964,66 @@ paths:
           $ref: "#/components/responses/SessionRequired"
         "404":
           description: "`NOT_FOUND`: unknown key, not the user's license, or no such activation on it the user may remove"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /portal/licenses/{license_key}/activations/{activation_id}/check-token:
+    post:
+      tags: [Portal]
+      summary: Issue a fresh offline check token for a registered device
+      description: |
+        For an already-registered device on a standard licensing plan,
+        issues a fresh verification token for offline renewal. Runs the
+        same license service as `POST /api/v1/license/verify` (license
+        usability, activation, device-seat deadline and floating-plan
+        refusal apply) and returns the verify result plus `token_base64`,
+        the standard Base64 encoding of `token`. A member may generate a
+        token only for a device their own key registered; the owner may
+        generate one for any device. Portal-issued tokens skip public IP
+        policy and brute-force lockout because the device address is not
+        available.
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PathLicenseKey"
+        - name: activation_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: A fresh verify result with a Base64 token copy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string }
+                      plan_id: { type: string }
+                      plan_name: { type: string }
+                      valid_until: { type: string, format: date-time }
+                      updates_until: { type: string, format: date-time }
+                      features: { type: object }
+                      token:
+                        type: string
+                        description: Ed25519-signed token, same format and payload as /license/verify
+                      token_base64:
+                        type: string
+                        description: Standard Base64 (with padding) of `token`
+                      grace_days: { type: integer }
+                      meta: { $ref: "#/components/schemas/ResponseMeta" }
+                      external_customer_id: { type: string }
+                      external_workspace_id: { type: string }
+        "401":
+          $ref: "#/components/responses/SessionRequired"
+        "404":
+          description: "`NOT_FOUND`: unknown key, not the user's license, no such activation the user may see; `LICENSE_NOT_FOUND`: license unusable or device no longer activated; `FEATURE_NOT_AVAILABLE`: product has no device activation"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "`FLOATING_LICENSE`: a floating plan cannot issue activation tokens"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /portal/subscription/change-plan:

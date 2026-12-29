@@ -163,6 +163,15 @@ customer-portal ownership information, not part of the license identity.
   `/portal/licenses/:license_key/activations` carries the key in the path;
   the server redacts that segment before logging and an SDK's own
   logging should too.
+- `POST /portal/licenses/:license_key/activations` and
+  `POST /portal/licenses/:license_key/activations/:activation_id/check-token`
+  issue offline tokens for standard licenses from the customer portal. The
+  response mirrors `POST /license/activate` or `POST /license/verify` and
+  adds `token_base64`, the standard Base64 encoding of `data.token`. Because
+  the portal has no device address, these portal calls skip the public IP
+  allowlist, the per-IP device-seat limit and brute-force lockout; license
+  lifecycle, activation limits, device seats, floating-plan refusal, webhooks
+  and audit still apply.
 
 ## License IP policy and audit
 

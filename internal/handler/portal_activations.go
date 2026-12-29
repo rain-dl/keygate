@@ -2,9 +2,11 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,12 +30,17 @@ import (
 // activation slots are taken, I can't activate the new machine".
 // Without self-service, that's a customer-support ticket every time.
 type PortalActivationsHandler struct {
-	store   *store.Store
-	webhook *service.WebhookService
+	store      *store.Store
+	webhook    *service.WebhookService
+	licenseSvc *service.LicenseService
 }
 
-func NewPortalActivationsHandler(s *store.Store, webhook *service.WebhookService) *PortalActivationsHandler {
-	return &PortalActivationsHandler{store: s, webhook: webhook}
+func NewPortalActivationsHandler(s *store.Store, webhook *service.WebhookService, licenseSvc ...*service.LicenseService) *PortalActivationsHandler {
+	h := &PortalActivationsHandler{store: s, webhook: webhook}
+	if len(licenseSvc) > 0 {
+		h.licenseSvc = licenseSvc[0]
+	}
+	return h
 }
 
 // portalActivationView is the slimmed-down activation row the portal
@@ -148,6 +155,131 @@ func (h *PortalActivationsHandler) visibleDevices(c *gin.Context, lic *model.Lic
 		return rows, err
 	}
 	return OwnDevices(rows, viewer.ID), nil
+}
+
+// POST /api/v1/portal/licenses/:license_key/activations
+//
+// Registers a device from the customer portal so a machine that is
+// offline can still be activated. The registration runs through the same
+// license service as POST /api/v1/license/activate (limits, device seats,
+// webhooks and audit all apply); the resulting signed token is returned
+// both as the ordinary token and base64-encoded for transfer to the
+// offline client. Only standard licensing plans are supported.
+func (h *PortalActivationsHandler) Activate(c *gin.Context) {
+	if h.licenseSvc == nil {
+		response.Internal(c, errors.New("license service unavailable"))
+		return
+	}
+	lic, _, ok := h.resolveOwnedLicense(c)
+	if !ok {
+		return
+	}
+	if lic.Plan != nil && lic.Plan.LicenseModel != "" && lic.Plan.LicenseModel != "standard" {
+		response.Err(c, 409, "FLOATING_LICENSE",
+			"this license is floating: check out a seat with /license/floating/checkout instead")
+		return
+	}
+	var req struct {
+		Identifier     string `json:"identifier" binding:"required"`
+		IdentifierType string `json:"identifier_type"`
+		Label          string `json:"label"`
+		Nonce          string `json:"nonce"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "identifier is required")
+		return
+	}
+	var valid bool
+	if req.Identifier, valid = cleanIdentifier(c, req.Identifier); !valid {
+		return
+	}
+	if req.Nonce, valid = cleanNonce(c, req.Nonce); !valid {
+		return
+	}
+	switch req.IdentifierType {
+	case "", "device", "user":
+	default:
+		response.BadRequest(c, "identifier_type must be device or user")
+		return
+	}
+	req.Label = strings.TrimSpace(req.Label)
+	if utf8.RuneCountInString(req.Label) > maxLabelLen {
+		response.BadRequest(c, "label too long (max 256 characters)")
+		return
+	}
+
+	result, err := h.licenseSvc.Activate(c.Request.Context(), service.ActivateInput{
+		LicenseKey:     strings.TrimSpace(c.Param("license_key")),
+		Identifier:     req.Identifier,
+		IdentifierType: req.IdentifierType,
+		Label:          req.Label,
+		Nonce:          req.Nonce,
+		Portal:         true,
+	})
+	if err != nil {
+		writeAppErr(c, err)
+		return
+	}
+	response.OK(c, struct {
+		*service.ActivateResult
+		TokenBase64 string `json:"token_base64"`
+	}{
+		ActivateResult: result,
+		TokenBase64:    base64.StdEncoding.EncodeToString([]byte(result.Token)),
+	})
+}
+
+// POST /api/v1/portal/licenses/:license_key/activations/:activation_id/check-token
+//
+// Issues a fresh verification token for an already-registered device,
+// for offline renewal. The token is the same one POST /api/v1/license/verify
+// would return for that device, with a base64-encoded copy alongside it.
+func (h *PortalActivationsHandler) CheckToken(c *gin.Context) {
+	if h.licenseSvc == nil {
+		response.Internal(c, errors.New("license service unavailable"))
+		return
+	}
+	lic, viewer, ok := h.resolveOwnedLicense(c)
+	if !ok {
+		return
+	}
+	activationID := strings.TrimSpace(c.Param("activation_id"))
+	if activationID == "" {
+		response.BadRequest(c, "activation_id is required")
+		return
+	}
+	rows, err := h.visibleDevices(c, lic, viewer)
+	if err != nil {
+		response.Internal(c, err)
+		return
+	}
+	var act *model.Activation
+	for _, a := range rows {
+		if a.ID == activationID {
+			act = a
+			break
+		}
+	}
+	if act == nil {
+		response.NotFound(c, "activation not found")
+		return
+	}
+	result, err := h.licenseSvc.Verify(c.Request.Context(), service.VerifyInput{
+		LicenseKey: strings.TrimSpace(c.Param("license_key")),
+		Identifier: act.Identifier,
+		Portal:     true,
+	})
+	if err != nil {
+		writeAppErr(c, err)
+		return
+	}
+	response.OK(c, struct {
+		*service.VerifyResult
+		TokenBase64 string `json:"token_base64"`
+	}{
+		VerifyResult: result,
+		TokenBase64:  base64.StdEncoding.EncodeToString([]byte(result.Token)),
+	})
 }
 
 // GET /api/v1/portal/licenses/:license_key/activations

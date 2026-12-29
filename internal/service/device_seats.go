@@ -13,6 +13,10 @@ import (
 
 func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.License, in ActivateInput) (*ActivateResult, error) {
 	max := s.maxActivations(lic)
+	actorType := "sdk"
+	if in.Portal {
+		actorType = "portal"
+	}
 	seatID := keySeatID(lic)
 	act := &model.Activation{
 		LicenseID: lic.ID, Identifier: in.Identifier,
@@ -20,7 +24,7 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 		IPAddress: in.IPAddress, SeatID: seatID,
 	}
 	grace := s.effectiveGraceDays(lic)
-	outcome, err := s.store.ActivateDeviceSeatForKey(ctx, act, max, in.LicenseKey, grace)
+	outcome, err := s.store.ActivateDeviceSeatForKey(ctx, act, max, in.LicenseKey, grace, in.Portal)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrKeyRevoked):
@@ -79,19 +83,21 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 		return nil, apperr.Internal(err)
 	}
 
-	recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: outcome.Seat.ID,
-		DeviceRef: model.DeviceSeatReference(in.Identifier),
-		Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-		RecordEvent: outcome.SeatCreated || outcome.IPChanged,
-	})
+	if !in.Portal {
+		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: outcome.Seat.ID,
+			DeviceRef: model.DeviceSeatReference(in.Identifier),
+			Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+			RecordEvent: outcome.SeatCreated || outcome.IPChanged,
+		})
+	}
 
 	if outcome.AlreadyActivated {
 		if outcome.MovedToMember {
 			s.store.Audit(ctx, &model.AuditLog{
 				Entity: "license", EntityID: lic.ID, Action: "device_moved_to_member",
-				ActorType: "sdk", IPAddress: in.IPAddress,
+				ActorType: actorType, IPAddress: in.IPAddress,
 				Changes: map[string]any{
 					"device_ref":     model.DeviceSeatReference(in.Identifier),
 					"device_seat_id": outcome.Seat.ID,
@@ -120,7 +126,7 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 	}
 	s.store.Audit(ctx, &model.AuditLog{
 		Entity: "license", EntityID: lic.ID, Action: "activated",
-		ActorType: "sdk", IPAddress: in.IPAddress, Changes: changes,
+		ActorType: actorType, IPAddress: in.IPAddress, Changes: changes,
 	})
 
 	s.logger.Info("license activated",
@@ -147,7 +153,7 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.License, in VerifyInput) (*VerifyResult, error) {
 	fail := func(outcome string) (*VerifyResult, error) {
 		middleware.LicenseVerifications.WithLabelValues(lic.ProductID, outcome).Inc()
-		locked := s.recordFailure(in.IPAddress)
+		locked := s.recordFailureFor(in.IPAddress, in.Portal)
 		if locked != nil {
 			return nil, locked
 		}
@@ -184,13 +190,15 @@ func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.Licens
 		planName = lic.Plan.Name
 	}
 	middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "valid").Inc()
-	recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: seat.ID,
-		DeviceRef: model.DeviceSeatReference(in.Identifier),
-		Action:    model.IPActionVerify, Outcome: model.IPOutcomeAllowed,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-		RecordEvent: in.IPAddress != "" && previousIP != in.IPAddress,
-	})
+	if !in.Portal {
+		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: seat.ID,
+			DeviceRef: model.DeviceSeatReference(in.Identifier),
+			Action:    model.IPActionVerify, Outcome: model.IPOutcomeAllowed,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+			RecordEvent: in.IPAddress != "" && previousIP != in.IPAddress,
+		})
+	}
 
 	return &VerifyResult{
 		Status:              lic.Status,

@@ -79,6 +79,12 @@ type ActivateInput struct {
 	Nonce          string
 	IPAddress      string
 	PeerIP         string
+	// Portal marks an activation started from the signed-in customer
+	// portal for an offline device. The license key is authenticated by
+	// the session and there is no device address to apply public IP
+	// policy to, so the public IP checks and brute-force lockout are
+	// skipped while every license, limit and seat rule still applies.
+	Portal bool
 	// ProductID: optional tenant scope. When non-empty the lookup
 	// rejects licenses that don't belong to it. Public SDK endpoints
 	// pass empty (license_key alone identifies tenant); server-to-server
@@ -99,7 +105,11 @@ type ActivateResult struct {
 
 func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*ActivateResult, error) {
 	in.IPAddress = normalizeRequestIP(in.IPAddress)
-	if s.failures != nil {
+	actorType := "sdk"
+	if in.Portal {
+		actorType = "portal"
+	}
+	if !in.Portal && s.failures != nil {
 		if blocked, retryAfter := s.failures.IsBlocked(middleware.FailureKeyIP(in.IPAddress)); blocked {
 			return nil, lockedOut(retryAfter)
 		}
@@ -112,7 +122,7 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 	lic, err := s.store.FindLicenseByKey(ctx, in.LicenseKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			if locked := s.recordFailure(in.IPAddress); locked != nil {
+			if locked := s.recordFailureFor(in.IPAddress, in.Portal); locked != nil {
 				return nil, locked
 			}
 			return nil, apperr.New(404, "LICENSE_NOT_FOUND", "license not found")
@@ -121,7 +131,7 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 	}
 
 	if in.ProductID != "" && lic.ProductID != in.ProductID {
-		if locked := s.recordFailure(in.IPAddress); locked != nil {
+		if locked := s.recordFailureFor(in.IPAddress, in.Portal); locked != nil {
 			return nil, locked
 		}
 		return nil, apperr.New(404, "LICENSE_NOT_FOUND", "license not found")
@@ -144,12 +154,14 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 	if err := refuseFloating(lic); err != nil {
 		return nil, err
 	}
-	if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, Action: model.IPActionActivate,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-		DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
-	}, risk.OperationActivate); err != nil {
-		return nil, err
+	if !in.Portal {
+		if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, Action: model.IPActionActivate,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+			DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
+		}, risk.OperationActivate); err != nil {
+			return nil, err
+		}
 	}
 
 	if lic.UsesDeviceSeats() {
@@ -158,7 +170,7 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 				return nil, emergencyPausedError(retryAfter)
 			}
 		}
-		if s.risk != nil {
+		if s.risk != nil && !in.Portal {
 			exists, err := s.store.DeviceSeatExistsForIdentifier(ctx, lic.ID, in.Identifier)
 			if err == nil && !exists {
 				if err := s.risk.Enforce(ctx, RiskCheckRequest{
@@ -183,12 +195,14 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 	seatID := keySeatID(lic)
 	if existing, err := s.store.FindActivation(ctx, lic.ID, in.Identifier); err == nil && (seatID == "" || existing.SeatID == seatID) {
 		_ = s.store.TouchActivation(ctx, existing.ID, in.IPAddress)
-		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-			LicenseID: lic.ID, ActivationID: existing.ID, DeviceSeatID: existing.DeviceSeatID,
-			DeviceRef: ipDeviceRef(existing.IdentifierType, existing.Identifier),
-			Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
-			IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: false,
-		})
+		if !in.Portal {
+			recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+				LicenseID: lic.ID, ActivationID: existing.ID, DeviceSeatID: existing.DeviceSeatID,
+				DeviceRef: ipDeviceRef(existing.IdentifierType, existing.Identifier),
+				Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
+				IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: false,
+			})
+		}
 		middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
 		token, _, err := s.signToken(ctx, lic, in.Identifier, in.Nonce)
 		if err != nil {
@@ -228,16 +242,18 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 		// the licence working, not a failure.
 		if errors.Is(err, store.ErrAlreadyActivated) {
 			_ = s.store.TouchActivation(ctx, act.ID, in.IPAddress)
-			recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-				LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
-				DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
-				Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
-				IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: false,
-			})
+			if !in.Portal {
+				recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+					LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
+					DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
+					Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
+					IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: false,
+				})
+			}
 			if errors.Is(err, store.ErrDeviceMoved) {
 				s.store.Audit(ctx, &model.AuditLog{
 					Entity: "license", EntityID: lic.ID, Action: "device_moved_to_member",
-					ActorType: "sdk", IPAddress: in.IPAddress,
+					ActorType: actorType, IPAddress: in.IPAddress,
 					Changes: map[string]any{"identifier": in.Identifier, "seat_id": seatID},
 				})
 			}
@@ -278,15 +294,17 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 		lic = fresh
 	}
 
-	recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
-		DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
-		Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: true,
-	})
+	if !in.Portal {
+		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
+			DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
+			Action:    model.IPActionActivate, Outcome: model.IPOutcomeAllowed,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: true,
+		})
+	}
 	s.store.Audit(ctx, &model.AuditLog{
 		Entity: "license", EntityID: lic.ID, Action: "activated",
-		ActorType: "sdk", IPAddress: in.IPAddress,
+		ActorType: actorType, IPAddress: in.IPAddress,
 		Changes: map[string]any{"identifier": in.Identifier, "type": in.IdentifierType, "label": in.Label},
 	})
 
@@ -318,6 +336,13 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 // away everything after it, but the request that crosses the line is
 // answered from here — and a plain 404 tells a client nothing about
 // the wall it has just walked into, so it comes straight back.
+func (s *LicenseService) recordFailureFor(ip string, portal bool) *apperr.AppError {
+	if portal {
+		return nil
+	}
+	return s.recordFailure(ip)
+}
+
 func (s *LicenseService) recordFailure(ip string) *apperr.AppError {
 	if s.risk != nil {
 		s.risk.RecordAuthFailure(ip)
@@ -358,6 +383,11 @@ type VerifyInput struct {
 	ProductID  string
 	IPAddress  string
 	PeerIP     string
+	// Portal issues an offline check token from the signed-in customer
+	// portal. The device's own address is not present, so public IP
+	// policy checks and failure lockout are skipped; license, activation
+	// and device-seat checks still run exactly as for a verify call.
+	Portal bool
 }
 
 type VerifyResult struct {
@@ -383,7 +413,7 @@ type VerifyResult struct {
 
 func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyResult, error) {
 	in.IPAddress = normalizeRequestIP(in.IPAddress)
-	if s.failures != nil {
+	if !in.Portal && s.failures != nil {
 		if blocked, retryAfter := s.failures.IsBlocked(middleware.FailureKeyIP(in.IPAddress)); blocked {
 			return nil, lockedOut(retryAfter)
 		}
@@ -392,7 +422,7 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 	lic, err := s.store.FindLicenseByKey(ctx, in.LicenseKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			if locked := s.recordFailure(in.IPAddress); locked != nil {
+			if locked := s.recordFailureFor(in.IPAddress, in.Portal); locked != nil {
 				return nil, locked
 			}
 			return nil, apperr.New(404, "LICENSE_NOT_FOUND", "license not found")
@@ -401,7 +431,7 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 	}
 
 	if in.ProductID != "" && lic.ProductID != in.ProductID {
-		if locked := s.recordFailure(in.IPAddress); locked != nil {
+		if locked := s.recordFailureFor(in.IPAddress, in.Portal); locked != nil {
 			return nil, locked
 		}
 		return nil, apperr.New(404, "LICENSE_NOT_FOUND", "license not found")
@@ -418,7 +448,7 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 	// which license_key strings are real. Paid users learn lifecycle state
 	// via email + the (session-auth) portal, not via this routine call.
 	if err := firstErr(s.assertUsable(lic), seatPaused(lic)); err != nil {
-		locked := s.recordFailure(in.IPAddress)
+		locked := s.recordFailureFor(in.IPAddress, in.Portal)
 		middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "unusable").Inc()
 		if locked != nil {
 			return nil, locked
@@ -429,12 +459,14 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 	if err := refuseFloating(lic); err != nil {
 		return nil, err
 	}
-	if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, Action: model.IPActionVerify,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-		DeviceRef: model.DeviceSeatReference(in.Identifier),
-	}, risk.OperationVerify); err != nil {
-		return nil, err
+	if !in.Portal {
+		if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, Action: model.IPActionVerify,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+			DeviceRef: model.DeviceSeatReference(in.Identifier),
+		}, risk.OperationVerify); err != nil {
+			return nil, err
+		}
 	}
 
 	if lic.UsesDeviceSeats() {
@@ -459,12 +491,14 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 	}
 	previousIP := act.LastIP
 	_ = s.store.TouchActivation(ctx, act.ID, in.IPAddress)
-	recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
-		LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
-		DeviceRef: ipDeviceRef(act.IdentifierType, act.Identifier),
-		Action:    model.IPActionVerify, Outcome: model.IPOutcomeAllowed,
-		IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: in.IPAddress != "" && previousIP != in.IPAddress,
-	})
+	if !in.Portal {
+		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
+			LicenseID: lic.ID, ActivationID: act.ID, DeviceSeatID: act.DeviceSeatID,
+			DeviceRef: ipDeviceRef(act.IdentifierType, act.Identifier),
+			Action:    model.IPActionVerify, Outcome: model.IPOutcomeAllowed,
+			IPAddress: in.IPAddress, PeerIP: in.PeerIP, RecordEvent: in.IPAddress != "" && previousIP != in.IPAddress,
+		})
+	}
 
 	planName := ""
 	if lic.Plan != nil {

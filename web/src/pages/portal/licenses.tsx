@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
 import { useAuth } from "@/hooks/use-auth"
 import { type TranslationKeys, useI18n } from "@/i18n"
 import {
@@ -396,6 +397,166 @@ function LicenseCard({ license: lic, renewalsEnabled }: { license: PortalLicense
   )
 }
 
+// The server returns a Base64 copy of the signed token for transfer to
+// an offline device. Selecting the text makes manual copy possible when
+// the Clipboard API is unavailable.
+function TokenOutput({ token }: { token: string }) {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(token)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      showToast(t("common.copyFailed"), "error")
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <Textarea
+        readOnly
+        value={token}
+        rows={5}
+        className="resize-none break-all font-mono text-xs"
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" onClick={copy}>
+          {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? t("portal.copied") : t("common.copy")}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function OfflineTokenDialog({
+  title,
+  description,
+  token,
+  onClose,
+}: {
+  title: string
+  description?: string
+  token: string
+  onClose: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {description && <DialogDescription>{description}</DialogDescription>}
+        </DialogHeader>
+        <DialogBody>
+          <div className="space-y-2">
+            <Label>{t("portal.offlineTokenLabel")}</Label>
+            <TokenOutput token={token} />
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={onClose}>
+                {t("common.close")}
+              </Button>
+            </div>
+          </div>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ManualRegisterDialog({ license, onClose }: { license: PortalLicense; onClose: () => void }) {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const [identifier, setIdentifier] = useState("")
+  const [label, setLabel] = useState("")
+  const [result, setResult] = useState<{ status: string; token: string } | null>(null)
+  const registerMut = useMutation({
+    mutationFn: () =>
+      portal.registerDevice(license.license_key, {
+        identifier: identifier.trim(),
+        ...(label.trim() ? { label: label.trim() } : {}),
+      }),
+    meta: { ownErrors: true },
+    onSuccess: (res) => {
+      setResult({ status: res.status, token: res.token_base64 })
+      qc.invalidateQueries({ queryKey: ["portal", "activations", license.id] })
+      qc.invalidateQueries({ queryKey: ["portal", "licenses"] })
+    },
+    onError: (e: Error) => showToast(changedElsewhere(e) ? t("portal.changedElsewhere") : e.message, "error"),
+  })
+  const canSubmit = identifier.trim() !== "" && !registerMut.isPending
+  const submit = () => {
+    if (canSubmit) registerMut.mutate()
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("portal.manualRegister")}</DialogTitle>
+          <DialogDescription>
+            {result
+              ? result.status === "already_activated"
+                ? t("portal.manualRegisterAlready")
+                : t("portal.manualRegisterDone")
+              : t("portal.manualRegisterDesc")}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          {result ? (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <Label>{t("portal.offlineTokenLabel")}</Label>
+                <TokenOutput token={result.token} />
+              </div>
+              <div className="flex justify-end">
+                <Button onClick={onClose}>{t("common.close")}</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="manual-device-identifier">{t("portal.deviceIdentifier")}</Label>
+                <Input
+                  id="manual-device-identifier"
+                  autoFocus
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder={t("portal.deviceIdentifierPlaceholder")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submit()
+                  }}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="manual-device-label">{t("portal.deviceLabel")}</Label>
+                <Input
+                  id="manual-device-label"
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder={t("portal.deviceLabelPlaceholder")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submit()
+                  }}
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={onClose}>
+                  {t("common.cancel")}
+                </Button>
+                <Button disabled={!canSubmit} onClick={submit}>
+                  {registerMut.isPending ? t("portal.registering") : t("portal.registerDevice")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function ActivationsSection({ license }: { license: PortalLicense }) {
   const { t } = useI18n()
   const { user } = useAuth()
@@ -422,6 +583,14 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
   )
   const authorized = isOwner || isAcceptedSeat
   const ownOnly = !isOwner
+  // Manual registration/check tokens target the standard licensing model:
+  // floating plans use checkout/heartbeat and SaaS products have no device
+  // activation capability at all.
+  const offlineEnabled =
+    (license.product?.type === "desktop" || license.product?.type === "hybrid") &&
+    license.plan?.license_model !== "floating"
+  const [showManualRegister, setShowManualRegister] = useState(false)
+  const [checkTokenResult, setCheckTokenResult] = useState<{ identifier: string; token: string } | null>(null)
 
   const actQuery = useQuery({
     queryKey: ["portal", "activations", license.id, license.license_key],
@@ -446,6 +615,17 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
       qc.invalidateQueries({ queryKey: ["portal", "licenses"] })
       setConfirming(false)
     },
+  })
+
+  const checkTokenMut = useMutation({
+    mutationFn: (activation: Activation) => portal.generateCheckToken(license.license_key, activation.id),
+    meta: { ownErrors: true },
+    onSuccess: (res, activation) => {
+      setCheckTokenResult({ identifier: activation.identifier, token: res.token_base64 })
+      qc.invalidateQueries({ queryKey: ["portal", "activations", license.id] })
+      qc.invalidateQueries({ queryKey: ["portal", "licenses"] })
+    },
+    onError: (e: Error) => showToast(changedElsewhere(e) ? t("portal.changedElsewhere") : e.message, "error"),
   })
 
   // Read-only fallback if the gated query errors (race / transient), or
@@ -500,12 +680,17 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <p className="text-sm font-medium">
           {ownOnly
             ? `${t("portal.myDevices")} (${activations.length})`
             : `${t("portal.devices")} (${activations.length}${max > 0 ? `/${max}` : ""})`}
         </p>
+        {offlineEnabled && (
+          <Button size="sm" variant="outline" onClick={() => setShowManualRegister(true)}>
+            {t("portal.manualRegister")}
+          </Button>
+        )}
       </div>
 
       {actQuery.isLoading ? (
@@ -527,19 +712,34 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
                   {!ownOnly && act.member_email && ` · ${t("portal.deviceOfMember", { email: act.member_email })}`}
                 </p>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0 text-destructive"
-                disabled={removeMut.isPending && removeMut.variables === act.id}
-                onClick={() => {
-                  setRemoving(act)
-                  setConfirming(true)
-                }}
-                aria-label={t("portal.removeDevice")}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                {offlineEnabled && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    disabled={checkTokenMut.isPending && checkTokenMut.variables?.id === act.id}
+                    onClick={() => checkTokenMut.mutate(act)}
+                  >
+                    {checkTokenMut.isPending && checkTokenMut.variables?.id === act.id
+                      ? t("common.loading")
+                      : t("portal.generateCheckToken")}
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 shrink-0 text-destructive"
+                  disabled={removeMut.isPending && removeMut.variables === act.id}
+                  onClick={() => {
+                    setRemoving(act)
+                    setConfirming(true)
+                  }}
+                  aria-label={t("portal.removeDevice")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           ))}
         </div>
@@ -564,6 +764,16 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
           </div>
         </AlertDialogContent>
       </AlertDialog>
+
+      {showManualRegister && <ManualRegisterDialog license={license} onClose={() => setShowManualRegister(false)} />}
+      {checkTokenResult && (
+        <OfflineTokenDialog
+          title={t("portal.checkTokenDialogTitle")}
+          description={`${checkTokenResult.identifier} · ${t("portal.checkTokenDesc")}`}
+          token={checkTokenResult.token}
+          onClose={() => setCheckTokenResult(null)}
+        />
+      )}
     </div>
   )
 }

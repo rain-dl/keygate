@@ -1162,8 +1162,10 @@ func main() {
 
 		// Self-service activation management — solves the "I lost my
 		// laptop, my activation slot is stuck" support ticket.
-		portalActH := handler.NewPortalActivationsHandler(db, webhookSvc)
+		portalActH := handler.NewPortalActivationsHandler(db, webhookSvc, licenseSvc)
 		portal.GET("/licenses/:license_key/activations", portalActH.List)
+		portal.POST("/licenses/:license_key/activations", portalActH.Activate)
+		portal.POST("/licenses/:license_key/activations/:activation_id/check-token", portalActH.CheckToken)
 		portal.DELETE("/licenses/:license_key/activations/:activation_id", portalActH.Delete)
 
 		// Subscription self-service. The handlers already verify

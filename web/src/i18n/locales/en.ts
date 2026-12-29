@@ -1138,6 +1138,24 @@ const en = {
   "portal.removeDeviceTitle": "Remove this device?",
   "portal.removeDeviceDesc":
     "{device} will lose its activation immediately and free up a slot. The device can re-activate later if a slot is available.",
+  "portal.manualRegister": "Register device manually",
+  "portal.manualRegisterDesc":
+    "Register a device for offline activation. Enter its device identifier and copy the Base64 token into the offline app.",
+  "portal.deviceIdentifier": "Device identifier",
+  "portal.deviceIdentifierPlaceholder": "e.g. device-a1b2c3d4",
+  "portal.deviceLabel": "Device label (optional)",
+  "portal.deviceLabelPlaceholder": "e.g. Offline workstation",
+  "portal.registerDevice": "Register device",
+  "portal.registering": "Registering...",
+  "portal.manualRegisterDone": "Device registered. Copy this Base64 token into the offline app.",
+  "portal.manualRegisterAlready":
+    "This device was already registered. A fresh token was issued for it; copy the Base64 token into the offline app.",
+  "portal.generateCheckToken": "Generate check token",
+  "portal.checkToken": "Check token",
+  "portal.checkTokenDesc": "A fresh token for an already-registered device, used to renew offline activation.",
+  "portal.checkTokenDialogTitle": "Device check token",
+  "portal.offlineTokenLabel": "Base64 token",
+  "portal.copied": "Copied",
   "portal.noMembers": "No members yet.",
   "portal.seatLimit": "All seats are in use. Upgrade your plan to invite more members.",
   "portal.changedElsewhere":

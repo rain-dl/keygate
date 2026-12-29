@@ -110,11 +110,15 @@ func (s *Store) touchDeviceSeatIPIn(ctx context.Context, db bun.IDB, seatID, ip 
 // ActivateDeviceSeatForKey takes a device seat or restores the existing one.
 // The licence row lock serialises the check, count and seat-number allocation,
 // so two devices cannot take the last slot and one device cannot create two
-// seats under concurrent activations.
-func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activation, maxActivations int, key string, graceDays int) (*DeviceSeatActivation, error) {
+// seats under concurrent activations. A trailing true skips the single-IP
+// seat-claim switch for a portal-issued offline activation: there is no
+// device address in that flow, and the switch only constrains public SDK
+// clients.
+func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activation, maxActivations int, key string, graceDays int, skipIPLimit ...bool) (*DeviceSeatActivation, error) {
 	if act.IdentifierType != "device" {
 		return nil, ErrDeviceFingerprintRequired
 	}
+	skipIPLimitCheck := len(skipIPLimit) > 0 && skipIPLimit[0]
 	if act.ID == "" {
 		act.ID = newID()
 	}
@@ -318,7 +322,7 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 	// new-seat claim on the same license. Existing seats (including the
 	// repeat-activation path above) deliberately do not pass through it:
 	// the switch only constrains who may claim a new seat.
-	if licRow.DeviceSeatIPLimitEnabled {
+	if licRow.DeviceSeatIPLimitEnabled && !skipIPLimitCheck {
 		ip, ok := ippolicy.Normalize(act.IPAddress)
 		if !ok {
 			return nil, ErrDeviceSeatIPUnavailable

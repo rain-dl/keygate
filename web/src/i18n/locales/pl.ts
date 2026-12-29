@@ -1167,6 +1167,24 @@ const pl = {
   "portal.removeDeviceTitle": "Usunąć to urządzenie?",
   "portal.removeDeviceDesc":
     "{device} natychmiast utraci swoją aktywację i zwolni miejsce. Urządzenie może zostać ponownie aktywowane później, jeśli dostępne jest wolne miejsce.",
+  "portal.manualRegister": "Zarejestruj urządzenie ręcznie",
+  "portal.manualRegisterDesc":
+    "Zarejestruj urządzenie do aktywacji offline. Wpisz jego identyfikator i skopiuj token Base64 do aplikacji offline.",
+  "portal.deviceIdentifier": "Identyfikator urządzenia",
+  "portal.deviceIdentifierPlaceholder": "np. device-a1b2c3d4",
+  "portal.deviceLabel": "Etykieta urządzenia (opcjonalnie)",
+  "portal.deviceLabelPlaceholder": "np. stacja offline",
+  "portal.registerDevice": "Zarejestruj urządzenie",
+  "portal.registering": "Rejestrowanie...",
+  "portal.manualRegisterDone": "Urządzenie zarejestrowane. Skopiuj ten token Base64 do aplikacji offline.",
+  "portal.manualRegisterAlready":
+    "To urządzenie było już zarejestrowane. Wydano dla niego nowy token; skopiuj token Base64 do aplikacji offline.",
+  "portal.generateCheckToken": "Wygeneruj token kontrolny",
+  "portal.checkToken": "Token kontrolny",
+  "portal.checkTokenDesc": "Nowy token dla już zarejestrowanego urządzenia, używany do odnowienia aktywacji offline.",
+  "portal.checkTokenDialogTitle": "Token kontrolny urządzenia",
+  "portal.offlineTokenLabel": "Token Base64",
+  "portal.copied": "Skopiowano",
   "portal.noMembers": "Brak członków.",
   "portal.seatLimit": "Wszystkie miejsca są w użyciu. Ulepsz plan, aby zaprosić kolejnych członków.",
   "portal.changedElsewhere":
