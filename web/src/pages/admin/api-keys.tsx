@@ -40,6 +40,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { type TranslationKeys, useI18n } from "@/i18n"
 import { admin } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { formatDate } from "@/lib/utils"
 
 export default function APIKeysPage() {
@@ -439,10 +440,13 @@ function NewKeyDialog({ keyValue, onClose }: { keyValue: string; onClose: () => 
   const [copied, setCopied] = useState(false)
   const [visible, setVisible] = useState(false)
 
-  const copy = () => {
-    navigator.clipboard.writeText(keyValue)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copy = async () => {
+    if (await copyText(keyValue)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } else {
+      showToast(t("common.copyFailed"), "error")
+    }
   }
 
   return (

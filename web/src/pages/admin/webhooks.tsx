@@ -55,6 +55,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { type TranslationKeys, useI18n } from "@/i18n"
 import { admin, type WebhookConfig } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { boolColor, formatDate } from "@/lib/utils"
 
 // Must stay in sync with model.WebhookEvents on the server, which
@@ -442,10 +443,13 @@ function SecretDialog({ secret, onClose }: { secret: string; onClose: () => void
   const [copied, setCopied] = useState(false)
   const [visible, setVisible] = useState(false)
 
-  const copy = () => {
-    navigator.clipboard.writeText(secret)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copy = async () => {
+    if (await copyText(secret)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } else {
+      showToast(t("common.copyFailed"), "error")
+    }
   }
 
   return (

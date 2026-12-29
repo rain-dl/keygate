@@ -33,6 +33,7 @@ import {
   portal,
   type Seat,
 } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { cn, formatDate, formatLicenseExpiry, statusColor } from "@/lib/utils"
 import { formatMoney, PendingChangeNotice, SubscriptionChangeDialog } from "./subscription-change"
 
@@ -132,10 +133,13 @@ function LicenseCard({ license: lic, renewalsEnabled }: { license: PortalLicense
   const hasMembers = (lic.seats ?? []).some((s) => !s.removed_at && s.email.toLowerCase() !== lic.email?.toLowerCase())
   const showSeats = (productType === "saas" || productType === "hybrid") && (seatCap !== 1 || hasMembers || perSeat)
 
-  const copyKey = () => {
-    navigator.clipboard.writeText(lic.license_key)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copyKey = async () => {
+    if (await copyText(lic.license_key)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } else {
+      showToast(t("common.copyFailed"), "error")
+    }
   }
 
   // Change plan, cancel and payment-method updates all act on a Stripe
@@ -404,11 +408,10 @@ function TokenOutput({ token }: { token: string }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(token)
+    if (await copyText(token)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    } catch {
+    } else {
       showToast(t("common.copyFailed"), "error")
     }
   }

@@ -85,6 +85,7 @@ import {
   type Plan,
   type UsageCounter,
 } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { cn, formatDate, formatLicenseExpiry, maskKey, statusColor } from "@/lib/utils"
 import { LicenseCleanupDialog } from "./license-cleanup-dialog"
 import { cleanupReasonLabel } from "./license-cleanup-utils"
@@ -1008,10 +1009,13 @@ function BatchResultDialog({ result, onClose }: { result: LicenseBatchResult; on
   const safeBatch = result.batch_id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "batch"
   const keys = result.licenses.map((license) => license.license_key)
 
-  const copyAll = () => {
-    navigator.clipboard.writeText(keys.join("\n"))
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copyAll = async () => {
+    if (await copyText(keys.join("\n"))) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } else {
+      showToast(t("common.copyFailed"), "error")
+    }
   }
 
   const exportCSV = () => {
@@ -1302,16 +1306,19 @@ function LicenseDetail({ id, onClose }: { id: string; onClose: () => void }) {
     onError: (e: Error) => showToast(e.message, "error"),
   })
   const copyKey = () => {
-    const write = (key: string) => {
-      navigator.clipboard.writeText(key)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+    const write = async (key: string) => {
+      if (await copyText(key)) {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      } else {
+        showToast(t("common.copyFailed"), "error")
+      }
     }
     if (revealedKey) {
-      write(revealedKey)
+      void write(revealedKey)
       return
     }
-    revealMut.mutate(undefined, { onSuccess: (r) => write(r.license_key) })
+    revealMut.mutate(undefined, { onSuccess: (r) => void write(r.license_key) })
   }
 
   return (
@@ -2372,14 +2379,17 @@ function SeatsTab({
     },
   })
   const copy = (seat: AdminSeat) => {
-    const write = (key: string) => {
-      navigator.clipboard.writeText(key)
-      setCopied(seat.id)
-      setTimeout(() => setCopied((c) => (c === seat.id ? null : c)), 2000)
+    const write = async (key: string) => {
+      if (await copyText(key)) {
+        setCopied(seat.id)
+        setTimeout(() => setCopied((c) => (c === seat.id ? null : c)), 2000)
+      } else {
+        showToast(t("common.copyFailed"), "error")
+      }
     }
     const key = shownKey(seat)
-    if (key) write(key)
-    else revealMut.mutate(seat, { onSuccess: (r) => write(r.license_key) })
+    if (key) void write(key)
+    else revealMut.mutate(seat, { onSuccess: (r) => void write(r.license_key) })
   }
 
   const { items: seats, total, totalPages } = pg.from(data, data?.seats)

@@ -3,6 +3,7 @@ import { useState } from "react"
 import { showToast } from "@/components/toast"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/i18n"
+import { copyText } from "@/lib/clipboard"
 
 // Shows a record's ID with a copy button. The API addresses products,
 // plans and licenses by ID, so integrators need it without opening the
@@ -11,13 +12,11 @@ export function CopyableId({ id }: { id: string }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(id)
+    if (await copyText(id)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    } catch {
-      // No clipboard over plain HTTP on a LAN address; the ID text is
-      // selectable, so say so.
+    } else {
+      // The ID text is selectable, so tell the user to copy it by hand.
       showToast(t("common.copyFailed"), "error")
     }
   }
