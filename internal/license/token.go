@@ -26,13 +26,19 @@ import (
 // arbitrary license tokens. Ed25519 puts the signing capability
 // behind a key that never leaves the server.
 type VerifyToken struct {
-	LicenseID  string         `json:"lid"`
-	ProductID  string         `json:"pid"`
-	PlanID     string         `json:"pln"`
-	Status     string         `json:"sts"`
-	Identifier string         `json:"did"`
-	Features   map[string]any `json:"ftr,omitempty"`
-	IssuedAt   int64          `json:"iat"`
+	LicenseID string `json:"lid"`
+	// LicenseKey is the key the caller presented, signed alongside the
+	// license id so a client can trust it without another round trip.
+	LicenseKey string `json:"lic"`
+	ProductID  string `json:"pid"`
+	PlanID     string `json:"pln"`
+	PlanName   string `json:"plnn"`
+	Status     string `json:"sts"`
+	Identifier string `json:"did"`
+	// Features is always present, including as an empty object when the
+	// plan grants none: clients treat the signed map as authoritative.
+	Features map[string]any `json:"feat"`
+	IssuedAt int64          `json:"iat"`
 	// ExpiresAt is the token's own lifetime — how long a client may
 	// stay offline before it must check in again. It is NOT the
 	// license's end date; see ValidUntil.

@@ -92,15 +92,47 @@ type ActivateInput struct {
 	ProductID string
 }
 
-type ActivateResult struct {
-	Status       string         `json:"status"` // "activated" | "already_activated"
+// LicenseResult is the unified response of /license/activate and
+// /license/verify (and /trial/start). Both endpoints return the same
+// shape: the signed token is the source of plan, feature and lifecycle
+// data, while the envelope carries the fields a client needs without
+// decoding the token.
+type LicenseResult struct {
+	Status       string         `json:"status"`
 	LicenseID    string         `json:"license_id"`
 	ValidUntil   *time.Time     `json:"valid_until,omitempty"`
+	UpdatesUntil *time.Time     `json:"updates_until,omitempty"`
 	DeviceSeatID string         `json:"device_seat_id,omitempty"`
 	Token        string         `json:"token"`
+	GraceDays    int            `json:"grace_days"`
 	Meta         map[string]any `json:"meta"`
+	// External identifiers echoed back so the SDK can confirm the
+	// license belongs to the workspace it expects. Empty when the
+	// license was created without them.
+	ExternalCustomerID  string `json:"external_customer_id,omitempty"`
+	ExternalWorkspaceID string `json:"external_workspace_id,omitempty"`
 	// TrialExpiresAt is set by StartTrial (keyless trials).
 	TrialExpiresAt *time.Time `json:"trial_expires_at,omitempty"`
+}
+
+// ActivateResult and VerifyResult are kept as aliases for callers that
+// name the endpoint-specific result types.
+type ActivateResult = LicenseResult
+type VerifyResult = LicenseResult
+
+func (s *LicenseService) licenseResult(lic *model.License, status, token string, validUntil, updatesUntil *time.Time, deviceSeatID string, grace int) *LicenseResult {
+	return &LicenseResult{
+		Status:              status,
+		LicenseID:           lic.ID,
+		ValidUntil:          validUntil,
+		UpdatesUntil:        updatesUntil,
+		DeviceSeatID:        deviceSeatID,
+		Token:               token,
+		GraceDays:           grace,
+		Meta:                responseMeta(),
+		ExternalCustomerID:  lic.ExternalCustomerID,
+		ExternalWorkspaceID: lic.ExternalWorkspaceID,
+	}
 }
 
 func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*ActivateResult, error) {
@@ -204,15 +236,12 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 			})
 		}
 		middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
-		token, _, err := s.signToken(ctx, lic, in.Identifier, in.Nonce)
+		token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
 		if err != nil {
 			return nil, apperr.Internal(err)
 		}
-		return &ActivateResult{
-			Status: "already_activated", LicenseID: lic.ID,
-			Token: token,
-			Meta:  responseMeta(),
-		}, nil
+		return s.licenseResult(lic, "already_activated", token,
+			lic.ValidUntil, lic.EffectiveUpdatesUntil(), "", s.effectiveGraceDays(lic)), nil
 	}
 
 	max := s.maxActivations(lic)
@@ -258,15 +287,12 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 				})
 			}
 			middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
-			token, _, terr := s.signToken(ctx, lic, in.Identifier, in.Nonce)
+			token, _, terr := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
 			if terr != nil {
 				return nil, apperr.Internal(terr)
 			}
-			return &ActivateResult{
-				Status: "already_activated", LicenseID: lic.ID,
-				Token: token,
-				Meta:  responseMeta(),
-			}, nil
+			return s.licenseResult(lic, "already_activated", token,
+				lic.ValidUntil, lic.EffectiveUpdatesUntil(), "", s.effectiveGraceDays(lic)), nil
 		}
 		if errors.Is(err, store.ErrActivationLimitReached) {
 			middleware.LicenseActivations.WithLabelValues(lic.ProductID, "failed").Inc()
@@ -319,16 +345,13 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 		})
 	}
 
-	token, _, err := s.signToken(ctx, lic, in.Identifier, in.Nonce)
+	token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
 
-	return &ActivateResult{
-		Status: "activated", LicenseID: lic.ID,
-		Token: token,
-		Meta:  responseMeta(),
-	}, nil
+	return s.licenseResult(lic, "activated", token,
+		lic.ValidUntil, lic.EffectiveUpdatesUntil(), "", s.effectiveGraceDays(lic)), nil
 }
 
 // recordFailure files a failed attempt and reports the lockout when
@@ -388,27 +411,6 @@ type VerifyInput struct {
 	// policy checks and failure lockout are skipped; license, activation
 	// and device-seat checks still run exactly as for a verify call.
 	Portal bool
-}
-
-type VerifyResult struct {
-	Status     string     `json:"status"`
-	PlanID     string     `json:"plan_id"`
-	PlanName   string     `json:"plan_name"`
-	ValidUntil *time.Time `json:"valid_until,omitempty"`
-	// UpdatesUntil is the end of a perpetual license's maintenance
-	// period: releases published after it cannot be installed. Absent
-	// when the license has no separate limit.
-	UpdatesUntil *time.Time     `json:"updates_until,omitempty"`
-	Features     map[string]any `json:"features"`
-	Token        string         `json:"token"`
-	GraceDays    int            `json:"grace_days"`
-	Meta         map[string]any `json:"meta"`
-	// External identifiers echoed back so the SDK can confirm the
-	// license belongs to the workspace it expects. Empty when the
-	// license was created without them. Optional in the JSON envelope
-	// to keep the payload small for the common case.
-	ExternalCustomerID  string `json:"external_customer_id,omitempty"`
-	ExternalWorkspaceID string `json:"external_workspace_id,omitempty"`
 }
 
 func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyResult, error) {
@@ -500,31 +502,15 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 		})
 	}
 
-	planName := ""
-	if lic.Plan != nil {
-		planName = lic.Plan.Name
-	}
-
 	middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "valid").Inc()
 
-	token, features, err := s.signToken(ctx, lic, in.Identifier, in.Nonce)
+	token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
 
-	return &VerifyResult{
-		Status:              lic.Status,
-		PlanID:              lic.PlanID,
-		PlanName:            planName,
-		ValidUntil:          lic.ValidUntil,
-		UpdatesUntil:        lic.EffectiveUpdatesUntil(),
-		Features:            features,
-		Token:               token,
-		GraceDays:           s.effectiveGraceDays(lic),
-		Meta:                responseMeta(),
-		ExternalCustomerID:  lic.ExternalCustomerID,
-		ExternalWorkspaceID: lic.ExternalWorkspaceID,
-	}, nil
+	return s.licenseResult(lic, lic.Status, token,
+		lic.ValidUntil, lic.EffectiveUpdatesUntil(), act.DeviceSeatID, s.effectiveGraceDays(lic)), nil
 }
 
 // refuseFloating stops activate and verify on a floating plan. Its
@@ -832,13 +818,36 @@ func (s *LicenseService) tokenTTLFor(lic *model.License) time.Duration {
 // signToken also returns the feature map it signed, so a verify answer
 // reports exactly the features its token carries.
 func (s *LicenseService) signToken(ctx context.Context, lic *model.License, identifier, nonce string) (string, map[string]any, error) {
-	return s.signTokenWithPolicy(ctx, lic, identifier, nonce, lic.ValidUntil, s.effectiveGraceDays(lic), "")
+	return s.signTokenForKey(ctx, lic, identifier, nonce, s.licenseKey(lic))
+}
+
+// signTokenForKey signs a token carrying the license key the caller
+// presented. A member's key must stay in the token rather than being
+// replaced with the owner's key from the license row.
+func (s *LicenseService) signTokenForKey(ctx context.Context, lic *model.License, identifier, nonce, key string) (string, map[string]any, error) {
+	return s.signTokenWithPolicyKey(ctx, lic, identifier, nonce, lic.ValidUntil, s.effectiveGraceDays(lic), "", key)
 }
 
 // signTokenWithPolicy signs a token for an explicit effective deadline. Device
 // seats pass their own deadline and id; legacy licence-scoped callers keep
 // passing the licence deadline and no device-seat id.
 func (s *LicenseService) signTokenWithPolicy(ctx context.Context, lic *model.License, identifier, nonce string, deadline *time.Time, grace int, deviceSeatID string) (string, map[string]any, error) {
+	return s.signTokenWithPolicyKey(ctx, lic, identifier, nonce, deadline, grace, deviceSeatID, s.licenseKey(lic))
+}
+
+// licenseKey returns the plaintext license key for token signing. The
+// store decrypts it when encryption at rest is configured.
+func (s *LicenseService) licenseKey(lic *model.License) string {
+	if lic == nil {
+		return ""
+	}
+	if s.store != nil {
+		return s.store.DecryptLicenseKey(lic)
+	}
+	return lic.LicenseKey
+}
+
+func (s *LicenseService) signTokenWithPolicyKey(ctx context.Context, lic *model.License, identifier, nonce string, deadline *time.Time, grace int, deviceSeatID, licenseKey string) (string, map[string]any, error) {
 	now := time.Now()
 
 	ents, err := LicenseFeatures(ctx, s.store, lic)
@@ -868,10 +877,17 @@ func (s *LicenseService) signTokenWithPolicy(ctx context.Context, lic *model.Lic
 		updatesUntil = u.Unix()
 	}
 
+	planName := ""
+	if lic.Plan != nil {
+		planName = lic.Plan.Name
+	}
+
 	t := &license.VerifyToken{
 		LicenseID:    lic.ID,
+		LicenseKey:   licenseKey,
 		ProductID:    lic.ProductID,
 		PlanID:       lic.PlanID,
+		PlanName:     planName,
 		Status:       lic.Status,
 		Identifier:   identifier,
 		Features:     features,

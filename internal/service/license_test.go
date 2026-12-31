@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -396,5 +399,83 @@ func TestLicenseUsableMatchesActivation(t *testing.T) {
 	}
 	if LicenseUsable(&model.License{Status: model.StatusRevoked}) == nil {
 		t.Fatal("revoked licence reported usable")
+	}
+}
+
+// The token is the signed source of plan name and feature data, so both
+// must be present in the payload under their short names — including an
+// empty feature object — for every token issuance path.
+func TestSignTokenCarriesPlanNameAndFeatures(t *testing.T) {
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	svc := &LicenseService{signingKey: priv}
+
+	decode := func(raw string) map[string]any {
+		t.Helper()
+		idx := strings.LastIndexByte(raw, '.')
+		if idx < 0 {
+			t.Fatalf("token has no signature separator: %q", raw)
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(raw[:idx])
+		if err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(payload, &obj); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		return obj
+	}
+
+	withFeatures := &model.License{
+		ID: "lic", LicenseKey: "KG-TEST-1234", ProductID: "prod", PlanID: "plan", Status: model.StatusActive,
+		Plan: &model.Plan{Name: "Pro", Entitlements: []*model.Entitlement{
+			{Feature: "export", ValueType: "bool", Value: "true"},
+		}},
+	}
+	raw, _, err := svc.signToken(context.Background(), withFeatures, "device-1", "")
+	if err != nil {
+		t.Fatalf("signToken: %v", err)
+	}
+	obj := decode(raw)
+	if obj["lic"] != "KG-TEST-1234" {
+		t.Errorf("lic = %#v, want KG-TEST-1234", obj["lic"])
+	}
+	if lid, ok := obj["lid"].(string); !ok || lid != "lic" {
+		t.Errorf("lid = %#v, want lic", obj["lid"])
+	}
+	payload, _ := base64.RawURLEncoding.DecodeString(raw[:strings.LastIndexByte(raw, '.')])
+	if strings.Index(string(payload), `"lid"`) > strings.Index(string(payload), `"lic"`) {
+		t.Errorf("lic should follow lid in payload: %s", payload)
+	}
+	if obj["plnn"] != "Pro" {
+		t.Errorf("plnn = %#v, want Pro", obj["plnn"])
+	}
+	feat, ok := obj["feat"].(map[string]any)
+	if !ok || feat["export"] != true {
+		t.Errorf("feat = %#v, want export=true", obj["feat"])
+	}
+	if _, exists := obj["ftr"]; exists {
+		t.Errorf("legacy ftr field still present: %#v", obj)
+	}
+
+	noFeatures := &model.License{
+		ID: "lic", ProductID: "prod", PlanID: "plan", Status: model.StatusActive,
+		Plan: &model.Plan{Name: "Starter"},
+	}
+	raw, _, err = svc.signToken(context.Background(), noFeatures, "device-1", "")
+	if err != nil {
+		t.Fatalf("signToken without features: %v", err)
+	}
+	obj = decode(raw)
+	if obj["plnn"] != "Starter" {
+		t.Errorf("plnn = %#v, want Starter", obj["plnn"])
+	}
+	feat, ok = obj["feat"].(map[string]any)
+	if !ok || len(feat) != 0 {
+		t.Errorf("feat = %#v, want an empty object", obj["feat"])
 	}
 }

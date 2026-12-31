@@ -78,7 +78,7 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 	}
 
 	deadline := model.DeviceSeatEffectiveDeadline(outcome.Seat.ValidUntil, outcome.LicenseValidUntil)
-	token, _, err := s.signTokenWithPolicy(ctx, lic, in.Identifier, in.Nonce, &deadline, grace, outcome.Seat.ID)
+	token, _, err := s.signTokenWithPolicyKey(ctx, lic, in.Identifier, in.Nonce, &deadline, grace, outcome.Seat.ID, in.LicenseKey)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -106,11 +106,8 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 			})
 		}
 		middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
-		return &ActivateResult{
-			Status: "already_activated", LicenseID: lic.ID,
-			ValidUntil: &deadline, DeviceSeatID: outcome.Seat.ID,
-			Token: token, Meta: responseMeta(),
-		}, nil
+		return s.licenseResult(lic, "already_activated", token,
+			&deadline, lic.EffectiveUpdatesUntil(), outcome.Seat.ID, grace), nil
 	}
 
 	deviceRef := model.DeviceSeatReference(in.Identifier)
@@ -143,11 +140,8 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 		})
 	}
 
-	return &ActivateResult{
-		Status: "activated", LicenseID: lic.ID,
-		ValidUntil: &deadline, DeviceSeatID: outcome.Seat.ID,
-		Token: token, Meta: responseMeta(),
-	}, nil
+	return s.licenseResult(lic, "activated", token,
+		&deadline, lic.EffectiveUpdatesUntil(), outcome.Seat.ID, grace), nil
 }
 
 func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.License, in VerifyInput) (*VerifyResult, error) {
@@ -178,17 +172,13 @@ func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.Licens
 	}
 
 	deadline := model.DeviceSeatEffectiveDeadline(seat.ValidUntil, licenseUntil)
-	token, features, err := s.signTokenWithPolicy(
-		ctx, lic, in.Identifier, in.Nonce, &deadline, grace, seat.ID,
+	token, _, err := s.signTokenWithPolicyKey(
+		ctx, lic, in.Identifier, in.Nonce, &deadline, grace, seat.ID, in.LicenseKey,
 	)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
 
-	planName := ""
-	if lic.Plan != nil {
-		planName = lic.Plan.Name
-	}
 	middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "valid").Inc()
 	if !in.Portal {
 		recordLicenseIP(ctx, s.store, s.logger, store.LicenseIPUsageInput{
@@ -200,17 +190,6 @@ func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.Licens
 		})
 	}
 
-	return &VerifyResult{
-		Status:              lic.Status,
-		PlanID:              lic.PlanID,
-		PlanName:            planName,
-		ValidUntil:          &deadline,
-		UpdatesUntil:        lic.EffectiveUpdatesUntil(),
-		Features:            features,
-		Token:               token,
-		GraceDays:           grace,
-		Meta:                responseMeta(),
-		ExternalCustomerID:  lic.ExternalCustomerID,
-		ExternalWorkspaceID: lic.ExternalWorkspaceID,
-	}, nil
+	return s.licenseResult(lic, lic.Status, token,
+		&deadline, lic.EffectiveUpdatesUntil(), seat.ID, grace), nil
 }

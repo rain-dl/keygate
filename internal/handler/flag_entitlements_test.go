@@ -74,14 +74,23 @@ func TestFlagEntitlementsMatchBooleans(t *testing.T) {
 			t.Fatalf("%s: %d %v", operation, status, out)
 		}
 		data := out["data"].(map[string]any)
-		if operation == "verify" {
-			checkFeatures("verify response", data["features"].(map[string]any))
+		if _, ok := data["plan_id"]; ok {
+			t.Errorf("%s response still carries plan_id; it belongs only in the token", operation)
+		}
+		if _, ok := data["plan_name"]; ok {
+			t.Errorf("%s response still carries plan_name; it belongs only in the token", operation)
+		}
+		if _, ok := data["features"]; ok {
+			t.Errorf("%s response still carries features; they belong only in the token", operation)
 		}
 		token, err := license.Verify(data["token"].(string), pub)
 		if err != nil {
 			t.Fatalf("%s token: %v", operation, err)
 		}
 		checkFeatures(operation+" token", token.Features)
+		if token.PlanName != f.planA.Name {
+			t.Errorf("%s token plan name = %q, want %q", operation, token.PlanName, f.planA.Name)
+		}
 	}
 
 	eh := NewEntitlementHandler(service.NewEntitlementService(f.s, slog.Default()))

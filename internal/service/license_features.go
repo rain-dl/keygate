@@ -60,8 +60,8 @@ func LicenseFeatures(ctx context.Context, st *store.Store, lic *model.License) (
 	return out, nil
 }
 
-// featureValues is the feature map sent in verify answers and tokens:
-// bool and flag features as true/false, everything else as its string value.
+// featureValues is the feature map signed into tokens: bool and flag
+// features as true/false, everything else as its string value.
 // A quota whose value is unreadable is left out, as the
 // entitlements check reports it off (see quotaLimit): a client reading
 // a feature's presence as granted must not get it online or offline.
