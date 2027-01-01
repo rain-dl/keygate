@@ -186,6 +186,12 @@ func TestPortalDeviceTypeConversionIsPermanentAndGuarded(t *testing.T) {
 	if !errors.As(err, &appErr) || appErr.Code != "PERMANENT_OFFLINE_UNDELETABLE" {
 		t.Fatalf("SDK deactivate permanent = %v, want PERMANENT_OFFLINE_UNDELETABLE", err)
 	}
+	licenseH := NewLicenseHandler(svc)
+	status, out = f.call(licenseH.Deactivate, http.MethodPost, "/api/v1/license/deactivate",
+		`{"license_key":"`+lic.LicenseKey+`","identifier":"perm-pc"}`, nil)
+	if status != http.StatusConflict || errCode(out) != "PERMANENT_OFFLINE_UNDELETABLE" {
+		t.Fatalf("HTTP deactivate permanent = %d %v, want 409 PERMANENT_OFFLINE_UNDELETABLE", status, out)
+	}
 	if _, err := f.s.FindActivation(f.ctx, lic.ID, "perm-pc"); err != nil {
 		t.Fatalf("permanent activation disappeared: %v", err)
 	}

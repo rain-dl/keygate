@@ -788,7 +788,9 @@ paths:
         allowlist so customers can always release devices. Device
         activations are also checked against the effective device-transfer
         policy; the activation is removed only when the transfer is
-        allowed. A refusal keeps the activation intact.
+        allowed. A refusal keeps the activation intact. A permanent-offline
+        activation can never be deactivated: the endpoint answers `409
+        PERMANENT_OFFLINE_UNDELETABLE` and leaves it in place.
       requestBody:
         required: true
         content:
@@ -831,6 +833,9 @@ paths:
             `LICENSE_NOT_FOUND`: one answer for a missing license or an
             identifier with no activation (oracle hardening).
             `FEATURE_NOT_AVAILABLE` for a key of a SaaS product.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "`PERMANENT_OFFLINE_UNDELETABLE`: a permanent-offline device cannot be deactivated or deleted"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "429":
           $ref: "#/components/responses/LicenseThrottled"
@@ -2943,6 +2948,8 @@ paths:
       description: |
         Same access rule as the list: a member removes only the devices
         their own key activated. Sends the `license.deactivated` webhook.
+        A permanent-offline activation is never removed and answers `409
+        PERMANENT_OFFLINE_UNDELETABLE`, regardless of the client UI.
       security:
         - CookieAuth: []
       parameters:
