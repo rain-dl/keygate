@@ -1109,6 +1109,8 @@ const zh = {
   "portal.changedElsewhere": "这里的内容在页面打开后已在别处被修改，页面已刷新为最新状态。",
   "portal.inviteNeedsActive": "许可证恢复有效之前，不能邀请新成员。",
   "portal.inviteDesc": "邀请新成员加入此许可证。",
+  "portal.language": "语言",
+  "portal.languageDesc": "门户界面语言，默认使用浏览器语言。",
   "portal.account": "账户",
   "portal.editProfile": "编辑",
   "portal.saveProfile": "保存",

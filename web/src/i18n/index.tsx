@@ -46,19 +46,53 @@ interface I18nContextType {
 
 const I18nContext = createContext<I18nContextType | null>(null)
 
-// The visitor's own choice, and apart from it the site's default as last
-// seen, so a later change of the default reaches visitors who never chose
-// (and the page starts in it rather than switching once /config answers).
-const STORAGE_KEY = "keygate_lang"
+// The visitor's own choice is kept in a cookie so it survives reloads and
+// is sent with server-rendered responses. Apart from it, the site's default
+// is remembered as last seen, so a later change of the default reaches
+// visitors who never chose (and the page starts in it rather than switching
+// once /config answers).
+const COOKIE_NAME = "keygate_lang"
+const COOKIE_MAX_AGE = 60 * 60 * 24 * 365
 const SITE_DEFAULT_KEY = "keygate_site_locale"
+const LEGACY_STORAGE_KEY = "keygate_lang"
+
+function readCookie(name: string): string | undefined {
+  if (typeof document === "undefined") return undefined
+  for (const part of document.cookie.split(";")) {
+    const entry = part.trim()
+    if (!entry.startsWith(`${name}=`)) continue
+    try {
+      return decodeURIComponent(entry.slice(name.length + 1))
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function writeCookie(name: string, value: string, maxAge: number) {
+  if (typeof document === "undefined") return
+  const secure = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : ""
+  // biome-ignore lint/suspicious/noDocumentCookie: cookie must also be readable by the server, which the Cookie Store API does not cover everywhere.
+  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; SameSite=Lax${secure}`
+}
 
 // Before, keygate_locale held the visitor's choice and the site default
-// alike, which cannot be told apart, and the portal has no picker to
-// undo it: it is dropped, and a choice made in Settings is made again.
-localStorage.removeItem("keygate_locale")
+// alike, which cannot be told apart: it is dropped. The visitor's choice
+// used to live in localStorage; move it into the cookie once.
+if (typeof localStorage !== "undefined") {
+  localStorage.removeItem("keygate_locale")
+  const legacy = localStorage.getItem(LEGACY_STORAGE_KEY)
+  if (legacy !== null) {
+    if (readCookie(COOKIE_NAME) === undefined && isLocale(legacy)) {
+      writeCookie(COOKIE_NAME, legacy, COOKIE_MAX_AGE)
+    }
+    localStorage.removeItem(LEGACY_STORAGE_KEY)
+  }
+}
 
 function chosenLocale(): Locale | undefined {
-  const saved = localStorage.getItem(STORAGE_KEY)
+  const saved = readCookie(COOKIE_NAME)
   return isLocale(saved) ? saved : undefined
 }
 
@@ -72,7 +106,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   const setLocale = useCallback((l: Locale) => {
     setLocaleState(l)
-    localStorage.setItem(STORAGE_KEY, l)
+    writeCookie(COOKIE_NAME, l, COOKIE_MAX_AGE)
   }, [])
 
   const setSiteDefault = useCallback((l: Locale | undefined) => {

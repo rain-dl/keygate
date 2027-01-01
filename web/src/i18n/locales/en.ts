@@ -1183,6 +1183,8 @@ const en = {
     "This changed elsewhere since the page loaded. It has been reloaded to show it as it is now.",
   "portal.inviteNeedsActive": "This license can't take new members until it is active again.",
   "portal.inviteDesc": "Invite a new member to this license.",
+  "portal.language": "Language",
+  "portal.languageDesc": "Portal interface language. Defaults to your browser language.",
   "portal.account": "Account",
   "portal.accountDesc": "Your profile and license overview.",
   "portal.profile": "Profile",

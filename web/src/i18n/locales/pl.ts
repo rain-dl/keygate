@@ -1212,6 +1212,8 @@ const pl = {
     "To zmieniło się gdzie indziej od momentu wczytania strony. Strona została odświeżona, aby pokazać aktualny stan.",
   "portal.inviteNeedsActive": "Ta licencja nie może przyjmować nowych członków, dopóki nie będzie znowu aktywna.",
   "portal.inviteDesc": "Zaproś nowego członka do tej licencji.",
+  "portal.language": "Język",
+  "portal.languageDesc": "Język interfejsu portalu. Domyślnie używany jest język przeglądarki.",
   "portal.account": "Konto",
   "portal.accountDesc": "Twój profil i przegląd licencji.",
   "portal.profile": "Profil",

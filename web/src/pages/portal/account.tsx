@@ -1,19 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Check, Key, LockKeyhole, Mail, Pencil, Shield, User, X } from "lucide-react"
+import { Check, Key, Languages, LockKeyhole, Mail, Pencil, Shield, User, X } from "lucide-react"
 import { useState } from "react"
 import { showToast } from "@/components/toast"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { useAuth } from "@/hooks/use-auth"
-import { type TranslationKeys, useI18n } from "@/i18n"
+import { isLocale, localeOptions, type TranslationKeys, useI18n } from "@/i18n"
 import { portal } from "@/lib/api"
 import { formatLicenseExpiry, statusColor } from "@/lib/utils"
 
 export default function PortalAccountPage() {
-  const { t } = useI18n()
+  const { t, locale, setLocale } = useI18n()
   const { user, refetch } = useAuth()
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -189,6 +190,36 @@ export default function PortalAccountPage() {
               <p className="text-muted-foreground">{t("common.email")}</p>
               <p className="font-medium mt-0.5 text-muted-foreground text-xs">{user?.email}</p>
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Language preference */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Languages className="h-4 w-4" />
+            {t("portal.language")}
+          </CardTitle>
+          <p className="mt-1 text-sm text-muted-foreground">{t("portal.languageDesc")}</p>
+        </CardHeader>
+        <CardContent>
+          <div className="max-w-xs space-y-2">
+            <label htmlFor="portal-language" className="text-sm font-medium">
+              {t("portal.language")}
+            </label>
+            <Select value={locale} onValueChange={(v) => isLocale(v) && setLocale(v)}>
+              <SelectTrigger id="portal-language">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {localeOptions.map((l) => (
+                  <SelectItem key={l.code} value={l.code}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </CardContent>
       </Card>
