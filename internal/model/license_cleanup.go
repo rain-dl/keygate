@@ -27,6 +27,7 @@ const (
 	LicenseCleanupReasonSuspended          LicenseCleanupReason = "suspended"
 	LicenseCleanupReasonPaymentRecord      LicenseCleanupReason = "payment_record"
 	LicenseCleanupReasonSubscriptionRecord LicenseCleanupReason = "subscription_record"
+	LicenseCleanupReasonPermanentOffline   LicenseCleanupReason = "permanent_offline_device"
 	LicenseCleanupReasonInvalidStatus      LicenseCleanupReason = "invalid_status"
 )
 

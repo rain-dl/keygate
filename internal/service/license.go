@@ -103,6 +103,7 @@ type LicenseResult struct {
 	ValidUntil   *time.Time     `json:"valid_until,omitempty"`
 	UpdatesUntil *time.Time     `json:"updates_until,omitempty"`
 	DeviceSeatID string         `json:"device_seat_id,omitempty"`
+	DeviceType   string         `json:"device_type,omitempty"`
 	Token        string         `json:"token"`
 	GraceDays    int            `json:"grace_days"`
 	Meta         map[string]any `json:"meta"`
@@ -127,8 +128,27 @@ func (s *LicenseService) licenseResult(lic *model.License, status, token string,
 		ValidUntil:          validUntil,
 		UpdatesUntil:        updatesUntil,
 		DeviceSeatID:        deviceSeatID,
+		DeviceType:          model.DeviceTypeOnlineRenewable,
 		Token:               token,
 		GraceDays:           grace,
+		Meta:                responseMeta(),
+		ExternalCustomerID:  lic.ExternalCustomerID,
+		ExternalWorkspaceID: lic.ExternalWorkspaceID,
+	}
+}
+
+// permanentResult is the response envelope for a permanent-offline device:
+// no expiry, no grace period and no deadline, since the device stays
+// licensed forever once activated.
+func (s *LicenseService) permanentResult(lic *model.License, act *model.Activation, status, token string) *LicenseResult {
+	return &LicenseResult{
+		Status:              status,
+		LicenseID:           lic.ID,
+		UpdatesUntil:        lic.EffectiveUpdatesUntil(),
+		DeviceSeatID:        act.DeviceSeatID,
+		DeviceType:          model.DeviceTypePermanentOffline,
+		Token:               token,
+		GraceDays:           0,
 		Meta:                responseMeta(),
 		ExternalCustomerID:  lic.ExternalCustomerID,
 		ExternalWorkspaceID: lic.ExternalWorkspaceID,
@@ -177,42 +197,55 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 		return nil, err
 	}
 
-	if err := s.assertUsable(lic); err != nil {
-		return nil, err
+	// A permanent-offline device stays activated regardless of the
+	// license's later lifecycle: activation and token issuance for it
+	// skip the usability, seat-pause, floating and IP-policy gates.
+	existingAct, _ := s.store.FindActivation(ctx, lic.ID, in.Identifier)
+	if existingAct != nil && lic.KeySeat != nil && existingAct.SeatID != lic.KeySeat.ID {
+		existingAct = nil
 	}
-	if err := seatPaused(lic); err != nil {
-		return nil, err
-	}
-	if err := refuseFloating(lic); err != nil {
-		return nil, err
-	}
-	if !in.Portal {
-		if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
-			LicenseID: lic.ID, Action: model.IPActionActivate,
-			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-			DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
-		}, risk.OperationActivate); err != nil {
+	permanentExisting := existingAct.IsPermanentOffline()
+
+	if !permanentExisting {
+		if err := s.assertUsable(lic); err != nil {
 			return nil, err
+		}
+		if err := seatPaused(lic); err != nil {
+			return nil, err
+		}
+		if err := refuseFloating(lic); err != nil {
+			return nil, err
+		}
+		if !in.Portal {
+			if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
+				LicenseID: lic.ID, Action: model.IPActionActivate,
+				IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+				DeviceRef: ipDeviceRef(in.IdentifierType, in.Identifier),
+			}, risk.OperationActivate); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	if lic.UsesDeviceSeats() {
-		if s.emergency != nil {
-			if blocked, retryAfter := s.emergency.Active(emergency.OperationSeatClaim); blocked {
-				return nil, emergencyPausedError(retryAfter)
+		if !permanentExisting {
+			if s.emergency != nil {
+				if blocked, retryAfter := s.emergency.Active(emergency.OperationSeatClaim); blocked {
+					return nil, emergencyPausedError(retryAfter)
+				}
 			}
-		}
-		if s.risk != nil && !in.Portal {
-			exists, err := s.store.DeviceSeatExistsForIdentifier(ctx, lic.ID, in.Identifier)
-			if err == nil && !exists {
-				if err := s.risk.Enforce(ctx, RiskCheckRequest{
-					LicenseID: lic.ID, ProductID: lic.ProductID, PlanID: lic.PlanID,
-					LicenseCreated: lic.CreatedAt, LicenseStatus: lic.Status,
-					LicenseValidUntil: lic.ValidUntil, Operation: risk.OperationSeatClaim,
-					IPAddress: normalizeRequestIP(in.IPAddress),
-					DeviceRef: model.DeviceSeatReference(in.Identifier), DeviceSeatMode: true,
-				}); err != nil {
-					return nil, err
+			if s.risk != nil && !in.Portal {
+				exists, err := s.store.DeviceSeatExistsForIdentifier(ctx, lic.ID, in.Identifier)
+				if err == nil && !exists {
+					if err := s.risk.Enforce(ctx, RiskCheckRequest{
+						LicenseID: lic.ID, ProductID: lic.ProductID, PlanID: lic.PlanID,
+						LicenseCreated: lic.CreatedAt, LicenseStatus: lic.Status,
+						LicenseValidUntil: lic.ValidUntil, Operation: risk.OperationSeatClaim,
+						IPAddress: normalizeRequestIP(in.IPAddress),
+						DeviceRef: model.DeviceSeatReference(in.Identifier), DeviceSeatMode: true,
+					}); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -236,9 +269,12 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 			})
 		}
 		middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
-		token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
+		token, _, err := s.signTokenForActivation(ctx, lic, existing, in.Nonce, in.LicenseKey)
 		if err != nil {
 			return nil, apperr.Internal(err)
+		}
+		if existing.IsPermanentOffline() {
+			return s.permanentResult(lic, existing, "already_activated", token), nil
 		}
 		return s.licenseResult(lic, "already_activated", token,
 			lic.ValidUntil, lic.EffectiveUpdatesUntil(), "", s.effectiveGraceDays(lic)), nil
@@ -248,7 +284,8 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 	act := &model.Activation{
 		LicenseID: lic.ID, Identifier: in.Identifier,
 		IdentifierType: in.IdentifierType, Label: in.Label,
-		IPAddress: in.IPAddress, SeatID: seatID,
+		DeviceType: model.DeviceTypeOnlineRenewable,
+		IPAddress:  in.IPAddress, SeatID: seatID,
 	}
 	if err := s.store.ActivateForKey(ctx, act, max, in.LicenseKey); err != nil {
 		// The key was cleared after it was looked up: the member was
@@ -287,9 +324,17 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 				})
 			}
 			middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
-			token, _, terr := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
+			repeatAct, _ := s.store.FindActivation(ctx, lic.ID, in.Identifier)
+			if repeatAct == nil {
+				repeatAct = &model.Activation{LicenseID: lic.ID, Identifier: in.Identifier,
+					IdentifierType: in.IdentifierType, DeviceType: model.DeviceTypeOnlineRenewable}
+			}
+			token, _, terr := s.signTokenForActivation(ctx, lic, repeatAct, in.Nonce, in.LicenseKey)
 			if terr != nil {
 				return nil, apperr.Internal(terr)
+			}
+			if repeatAct.IsPermanentOffline() {
+				return s.permanentResult(lic, repeatAct, "already_activated", token), nil
 			}
 			return s.licenseResult(lic, "already_activated", token,
 				lic.ValidUntil, lic.EffectiveUpdatesUntil(), "", s.effectiveGraceDays(lic)), nil
@@ -345,9 +390,12 @@ func (s *LicenseService) Activate(ctx context.Context, in ActivateInput) (*Activ
 		})
 	}
 
-	token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
+	token, _, err := s.signTokenForActivation(ctx, lic, act, in.Nonce, in.LicenseKey)
 	if err != nil {
 		return nil, apperr.Internal(err)
+	}
+	if act.IsPermanentOffline() {
+		return s.permanentResult(lic, act, "activated", token), nil
 	}
 
 	return s.licenseResult(lic, "activated", token,
@@ -444,47 +492,57 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 		return nil, err
 	}
 
-	// Verify is unauthenticated. We collapse all "license-knowable" failures
-	// (suspended / revoked / expired / wrong device) into the same 404 the
-	// non-existent-key path returns, so the endpoint can't be used to probe
-	// which license_key strings are real. Paid users learn lifecycle state
-	// via email + the (session-auth) portal, not via this routine call.
-	if err := firstErr(s.assertUsable(lic), seatPaused(lic)); err != nil {
-		locked := s.recordFailureFor(in.IPAddress, in.Portal)
-		middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "unusable").Inc()
-		if locked != nil {
-			return nil, locked
-		}
-		return nil, licenseNotFound()
-	}
-
-	if err := refuseFloating(lic); err != nil {
-		return nil, err
-	}
-	if !in.Portal {
-		if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
-			LicenseID: lic.ID, Action: model.IPActionVerify,
-			IPAddress: in.IPAddress, PeerIP: in.PeerIP,
-			DeviceRef: model.DeviceSeatReference(in.Identifier),
-		}, risk.OperationVerify); err != nil {
-			return nil, err
-		}
-	}
-
-	if lic.UsesDeviceSeats() {
-		return s.verifyDeviceSeat(ctx, lic, in)
-	}
-
-	act, err := s.store.FindActivation(ctx, lic.ID, in.Identifier)
+	act, actErr := s.store.FindActivation(ctx, lic.ID, in.Identifier)
 	// A member's key vouches only for that member's devices, as it
 	// activates and releases only those; the licence's own key for any.
 	// A device on the licence's key answers the same: one from before
 	// members had keys moves to the member on their activate, any other
 	// is refused there with DEVICE_HELD (see Store.ActivateForKey).
-	if err == nil && lic.KeySeat != nil && act.SeatID != lic.KeySeat.ID {
-		err = sql.ErrNoRows
+	if actErr == nil && lic.KeySeat != nil && act.SeatID != lic.KeySeat.ID {
+		actErr = sql.ErrNoRows
+		act = nil
 	}
-	if err != nil {
+	if actErr != nil {
+		act = nil
+	}
+	permanent := act.IsPermanentOffline()
+
+	// Verify is unauthenticated. We collapse all "license-knowable" failures
+	// (suspended / revoked / expired / wrong device) into the same 404 the
+	// non-existent-key path returns, so the endpoint can't be used to probe
+	// which license_key strings are real. Paid users learn lifecycle state
+	// via email + the (session-auth) portal, not via this routine call.
+	// A permanent-offline activation is the exception: it never expires,
+	// so its lifecycle and IP-policy gates are skipped.
+	if !permanent {
+		if err := firstErr(s.assertUsable(lic), seatPaused(lic)); err != nil {
+			locked := s.recordFailureFor(in.IPAddress, in.Portal)
+			middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "unusable").Inc()
+			if locked != nil {
+				return nil, locked
+			}
+			return nil, licenseNotFound()
+		}
+
+		if err := refuseFloating(lic); err != nil {
+			return nil, err
+		}
+		if !in.Portal {
+			if err := enforcePublicAccess(ctx, s.store, s.logger, s.risk, lic, store.LicenseIPUsageInput{
+				LicenseID: lic.ID, Action: model.IPActionVerify,
+				IPAddress: in.IPAddress, PeerIP: in.PeerIP,
+				DeviceRef: model.DeviceSeatReference(in.Identifier),
+			}, risk.OperationVerify); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if lic.UsesDeviceSeats() {
+		return s.verifyDeviceSeat(ctx, lic, in, permanent)
+	}
+
+	if actErr != nil {
 		middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "not_activated").Inc()
 		// Not yet activated for this device → looks identical to "no
 		// such license". Otherwise this is the loudest existence
@@ -504,9 +562,12 @@ func (s *LicenseService) Verify(ctx context.Context, in VerifyInput) (*VerifyRes
 
 	middleware.LicenseVerifications.WithLabelValues(lic.ProductID, "valid").Inc()
 
-	token, _, err := s.signTokenForKey(ctx, lic, in.Identifier, in.Nonce, in.LicenseKey)
+	token, _, err := s.signTokenForActivation(ctx, lic, act, in.Nonce, in.LicenseKey)
 	if err != nil {
 		return nil, apperr.Internal(err)
+	}
+	if act.IsPermanentOffline() {
+		return s.permanentResult(lic, act, lic.Status, token), nil
 	}
 
 	return s.licenseResult(lic, lic.Status, token,
@@ -570,6 +631,10 @@ func (s *LicenseService) Deactivate(ctx context.Context, in DeactivateInput) err
 	result, err := s.store.DeactivateDeviceWithTransferPolicy(
 		ctx, lic.ID, in.Identifier, keySeatID(lic), in.IPAddress,
 	)
+	if errors.Is(err, store.ErrActivationPermanent) {
+		return apperr.Conflict("PERMANENT_OFFLINE_UNDELETABLE",
+			"permanent offline devices cannot be deactivated or deleted")
+	}
 	if errors.Is(err, store.ErrDeviceTransferActivationNotFound) {
 		// Same 404 LICENSE_NOT_FOUND as "license missing" so deactivate
 		// can't be used to probe for real keys.
@@ -826,6 +891,58 @@ func (s *LicenseService) signToken(ctx context.Context, lic *model.License, iden
 // replaced with the owner's key from the license row.
 func (s *LicenseService) signTokenForKey(ctx context.Context, lic *model.License, identifier, nonce, key string) (string, map[string]any, error) {
 	return s.signTokenWithPolicyKey(ctx, lic, identifier, nonce, lic.ValidUntil, s.effectiveGraceDays(lic), "", key)
+}
+
+// signTokenForActivation signs the token for an existing activation,
+// choosing the non-expiring permanent-offline payload when the activation
+// has that type and the ordinary online-renewable token otherwise.
+func (s *LicenseService) signTokenForActivation(ctx context.Context, lic *model.License, act *model.Activation, nonce, key string) (string, map[string]any, error) {
+	if act.IsPermanentOffline() {
+		return s.signPermanentToken(ctx, lic, act, nonce, key)
+	}
+	return s.signTokenForKey(ctx, lic, act.Identifier, nonce, key)
+}
+
+// signPermanentToken signs a permanent-offline token: it has no check-in
+// expiry (exp 0) and no license end date (vun 0), so an offline client
+// never needs the network again after activation.
+func (s *LicenseService) signPermanentToken(ctx context.Context, lic *model.License, act *model.Activation, nonce, key string) (string, map[string]any, error) {
+	now := time.Now()
+	ents, err := LicenseFeatures(ctx, s.store, lic)
+	if err != nil {
+		return "", nil, err
+	}
+	features := featureValues(ents)
+
+	var updatesUntil int64
+	if u := lic.EffectiveUpdatesUntil(); u != nil {
+		updatesUntil = u.Unix()
+	}
+	planName := ""
+	if lic.Plan != nil {
+		planName = lic.Plan.Name
+	}
+	t := &license.VerifyToken{
+		LicenseID:    lic.ID,
+		LicenseKey:   key,
+		ProductID:    lic.ProductID,
+		PlanID:       lic.PlanID,
+		PlanName:     planName,
+		Status:       lic.Status,
+		Identifier:   act.Identifier,
+		Features:     features,
+		IssuedAt:     now.Unix(),
+		ExpiresAt:    0,
+		ValidUntil:   0,
+		UpdatesUntil: updatesUntil,
+		GraceDays:    0,
+		Fingerprint:  license.Fingerprint(act.Identifier, lic.ProductID),
+		Nonce:        nonce,
+		DeviceSeatID: act.DeviceSeatID,
+		DeviceType:   model.DeviceTypePermanentOffline,
+	}
+	token, err := license.Sign(t, s.signingKey)
+	return token, features, err
 }
 
 // signTokenWithPolicy signs a token for an explicit effective deadline. Device

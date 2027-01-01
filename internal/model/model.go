@@ -762,8 +762,15 @@ type Activation struct {
 	LicenseID      string `bun:",notnull" json:"license_id"`
 	Identifier     string `bun:",notnull" json:"identifier"`
 	IdentifierType string `bun:",notnull" json:"identifier_type"`
-	Label          string `json:"label,omitempty"`
-	IPAddress      string `json:"ip_address,omitempty"`
+	// DeviceType distinguishes online-renewable devices (the default,
+	// following the license term and grace period) from permanent-offline
+	// devices, which never expire after activation and cannot be deleted.
+	DeviceType string `bun:",notnull,default:'online_renewable'" json:"device_type"`
+	// ConvertedAt records when the activation became permanent offline;
+	// nil for online-renewable devices.
+	ConvertedAt *time.Time `json:"converted_at,omitempty"`
+	Label       string     `json:"label,omitempty"`
+	IPAddress   string     `json:"ip_address,omitempty"`
 	// LastIP and LastSeenAt track the most recent verified/used address.
 	// IPAddress above remains the first activation address for compatibility.
 	LastIP       string     `bun:",notnull,default:''" json:"last_ip,omitempty"`
@@ -793,6 +800,18 @@ const (
 	ActivationTermScopeLicense = "license"
 	ActivationTermScopeDevice  = "device"
 )
+
+// Activation device types.
+const (
+	DeviceTypeOnlineRenewable  = "online_renewable"
+	DeviceTypePermanentOffline = "permanent_offline"
+)
+
+// IsPermanentOffline reports whether the activation is a permanent-offline
+// device: it never expires after activation and cannot be deleted.
+func (a *Activation) IsPermanentOffline() bool {
+	return a != nil && a.DeviceType == DeviceTypePermanentOffline
+}
 
 // Device-seat expiry sources and derived statuses.
 const (

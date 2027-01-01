@@ -312,6 +312,11 @@ export const portal = {
       `/portal/licenses/${encodeURIComponent(licenseKey)}/activations/${encodeURIComponent(activationId)}/check-token`,
       {},
     ),
+  convertPermanent: (licenseKey: string, activationId: string, password: string) =>
+    post<PortalConvertPermanent>(
+      `/portal/licenses/${encodeURIComponent(licenseKey)}/activations/${encodeURIComponent(activationId)}/convert-permanent`,
+      { password },
+    ),
   listSeats: (licenseKey: string) => post<{ seats: Seat[] }>("/portal/seats", { license_key: licenseKey }),
   addSeat: (data: { license_key: string; email: string }) => post<Seat>("/portal/seats/add", data),
   removeSeat: (data: { license_key: string; seat_id: string }) =>
@@ -2026,6 +2031,7 @@ export type LicenseCleanupReason =
   | "suspended"
   | "payment_record"
   | "subscription_record"
+  | "permanent_offline_device"
   | "invalid_status"
   | "not_found"
   | "out_of_scope"
@@ -2154,9 +2160,23 @@ export interface PortalOfflineActivation {
   license_id: string
   valid_until?: string
   device_seat_id?: string
+  device_type?: string
   token: string
   token_base64: string
   meta?: Record<string, unknown>
+}
+
+export interface PortalConvertPermanent {
+  status: string
+  license_id: string
+  updates_until?: string
+  device_seat_id?: string
+  device_type: string
+  token: string
+  token_base64: string
+  grace_days: number
+  meta?: Record<string, unknown>
+  activation: Activation
 }
 
 export interface PortalCheckToken {
@@ -2165,6 +2185,7 @@ export interface PortalCheckToken {
   plan_name: string
   valid_until?: string
   updates_until?: string
+  device_type?: string
   features: Record<string, unknown>
   token: string
   token_base64: string
@@ -2179,6 +2200,8 @@ export interface Activation {
   license_id: string
   identifier: string
   identifier_type: string
+  device_type: "online_renewable" | "permanent_offline"
+  converted_at?: string
   label?: string
   ip_address?: string
   last_verified: string

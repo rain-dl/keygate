@@ -1830,7 +1830,16 @@ function LicenseDetail({ id, onClose }: { id: string; onClose: () => void }) {
                                   </code>
                                 </DataTableCell>
                                 <DataTableCell>
-                                  <Badge variant="secondary">{act.identifier_type}</Badge>
+                                  <div className="flex items-center gap-1">
+                                    <Badge variant="secondary">{act.identifier_type}</Badge>
+                                    <Badge variant={act.device_type === "permanent_offline" ? "secondary" : "outline"}>
+                                      {t(
+                                        act.device_type === "permanent_offline"
+                                          ? "portal.deviceTypePermanent"
+                                          : "portal.deviceTypeOnline",
+                                      )}
+                                    </Badge>
+                                  </div>
                                 </DataTableCell>
                                 <DataTableCell className="text-muted-foreground">{act.label || "-"}</DataTableCell>
                                 <DataTableCell className="text-muted-foreground text-xs break-all">
@@ -1840,17 +1849,19 @@ function LicenseDetail({ id, onClose }: { id: string; onClose: () => void }) {
                                   {formatDate(act.last_verified)}
                                 </DataTableCell>
                                 <DataTableCell>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-7 w-7"
-                                    onClick={() =>
-                                      setConfirmDeactivation({ id: act.id, label: act.label || act.identifier })
-                                    }
-                                    disabled={deleteActMut.isPending && deleteActMut.variables === act.id}
-                                  >
-                                    <Trash2 className="h-3 w-3 text-destructive" />
-                                  </Button>
+                                  {act.device_type !== "permanent_offline" && (
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-7 w-7"
+                                      onClick={() =>
+                                        setConfirmDeactivation({ id: act.id, label: act.label || act.identifier })
+                                      }
+                                      disabled={deleteActMut.isPending && deleteActMut.variables === act.id}
+                                    >
+                                      <Trash2 className="h-3 w-3 text-destructive" />
+                                    </Button>
+                                  )}
                                 </DataTableCell>
                               </DataTableRow>
                             ))}

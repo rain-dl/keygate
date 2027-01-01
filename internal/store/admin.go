@@ -471,7 +471,10 @@ func (s *Store) RevokeLicense(ctx context.Context, id string) error {
 		if n == 0 {
 			return ErrLicenseNotFound
 		}
-		if _, err := tx.NewDelete().Model((*model.Activation)(nil)).Where("license_id = ?", id).Exec(ctx); err != nil {
+		if _, err := tx.NewDelete().Model((*model.Activation)(nil)).
+			Where("license_id = ?", id).
+			Where("device_type <> ?", model.DeviceTypePermanentOffline).
+			Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewDelete().Model((*model.FloatingSession)(nil)).Where("license_id = ?", id).Exec(ctx); err != nil {
@@ -1088,7 +1091,7 @@ func (s *Store) ListUsers(ctx context.Context, search string, offset, limit int)
 // DeleteActivationByID removes one activation; sql.ErrNoRows when it
 // is already gone (see DeleteActivation).
 func (s *Store) DeleteActivationByID(ctx context.Context, id string) error {
-	return deletedOne(s.DB.NewDelete().Model((*model.Activation)(nil)).Where("id = ?", id).Exec(ctx))
+	return s.deleteActivationOne(ctx, id)
 }
 
 // FindActivationByID loads one activation.

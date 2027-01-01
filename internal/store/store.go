@@ -1934,7 +1934,7 @@ func (s *Store) TouchActivation(ctx context.Context, id, ip string) error {
 // already gone, so of two releasing the same device only one goes on
 // to audit it and fire license.deactivated.
 func (s *Store) DeleteActivation(ctx context.Context, id string) error {
-	return deletedOne(s.DB.NewDelete().Model((*model.Activation)(nil)).Where("id = ?", id).Exec(ctx))
+	return s.deleteActivationOne(ctx, id)
 }
 
 func (s *Store) CountActivations(ctx context.Context, licenseID string) (int, error) {
@@ -2043,6 +2043,7 @@ func (s *Store) DeleteExpiredActivations(ctx context.Context) (int, error) {
 	res, err := s.DB.NewDelete().
 		TableExpr("activations").
 		Where("license_id IN (SELECT id FROM licenses WHERE status IN ('expired', 'revoked'))").
+		Where("device_type <> ?", model.DeviceTypePermanentOffline).
 		Exec(ctx)
 	if err != nil {
 		return 0, err

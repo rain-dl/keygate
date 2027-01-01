@@ -1166,6 +1166,7 @@ func main() {
 		portal.GET("/licenses/:license_key/activations", portalActH.List)
 		portal.POST("/licenses/:license_key/activations", portalActH.Activate)
 		portal.POST("/licenses/:license_key/activations/:activation_id/check-token", portalActH.CheckToken)
+		portal.POST("/licenses/:license_key/activations/:activation_id/convert-permanent", portalActH.ConvertPermanent)
 		portal.DELETE("/licenses/:license_key/activations/:activation_id", portalActH.Delete)
 
 		// Subscription self-service. The handlers already verify

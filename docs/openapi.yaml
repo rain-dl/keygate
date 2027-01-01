@@ -2836,6 +2836,8 @@ paths:
                             id: { type: string, format: uuid }
                             identifier: { type: string }
                             identifier_type: { type: string, enum: [device, user] }
+                            device_type: { type: string, enum: [online_renewable, permanent_offline] }
+                            converted_at: { type: string, format: date-time, description: When a permanent-offline device was converted; absent for online-renewable devices }
                             label: { type: string }
                             ip_address: { type: string }
                             created_at: { type: string, format: date-time }
@@ -2914,6 +2916,7 @@ paths:
                       license_id: { type: string, format: uuid }
                       valid_until: { type: string, format: date-time }
                       device_seat_id: { type: string }
+                      device_type: { type: string, enum: [online_renewable, permanent_offline] }
                       token:
                         type: string
                         description: Ed25519-signed token, same format as /license/activate
@@ -2966,6 +2969,81 @@ paths:
         "404":
           description: "`NOT_FOUND`: unknown key, not the user's license, or no such activation on it the user may remove"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "`PERMANENT_OFFLINE_UNDELETABLE`: permanent-offline devices cannot be deleted"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /portal/licenses/{license_key}/activations/{activation_id}/convert-permanent:
+    post:
+      tags: [Portal]
+      summary: Convert an online-renewable device to permanent offline
+      description: |
+        Irreversible, non-refundable conversion for a visible
+        online-renewable activation on a standard (non-floating) license.
+        The signed-in account's password must match the `password` body
+        field: an account without a password answers `403 PASSWORD_NOT_SET`
+        and an incorrect password `403 INVALID_PASSWORD`. The device keeps
+        its activation and never expires after conversion; it can no
+        longer be converted back or deleted. The signed token carries
+        `dvt: "permanent_offline"` with `exp: 0`, `vun: 0` and `grc: 0`.
+        A member may convert only a device their own key activated.
+      security:
+        - CookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PathLicenseKey"
+        - name: activation_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Converted device with a non-expiring signed token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, enum: [converted] }
+                      license_id: { type: string, format: uuid }
+                      updates_until: { type: string, format: date-time }
+                      device_seat_id: { type: string }
+                      device_type: { type: string, enum: [permanent_offline] }
+                      token:
+                        type: string
+                        description: Ed25519-signed non-expiring permanent-offline token
+                      token_base64:
+                        type: string
+                        description: Standard Base64 (with padding) of `token`
+                      grace_days: { type: integer, example: 0 }
+                      meta: { $ref: "#/components/schemas/ResponseMeta" }
+                      activation: { $ref: "#/components/schemas/Activation" }
+        "400":
+          description: "`BAD_REQUEST`: missing password or activation_id"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "401":
+          $ref: "#/components/responses/SessionRequired"
+        "403":
+          description: "`PASSWORD_NOT_SET` (account has no password) or `INVALID_PASSWORD`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "404":
+          description: "`NOT_FOUND`: unknown key, not the user's license, or no such visible activation"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "`ALREADY_PERMANENT_OFFLINE` or `FLOATING_LICENSE`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /portal/licenses/{license_key}/activations/{activation_id}/check-token:
     post:
@@ -2976,12 +3054,14 @@ paths:
         issues a fresh verification token for offline renewal. Runs the
         same license service as `POST /api/v1/license/verify` (license
         usability, activation, device-seat deadline and floating-plan
-        refusal apply) and returns the verify result plus `token_base64`,
+        refusal apply, except for a permanent-offline device which never
+        expires) and returns the verify result plus `token_base64`,
         the standard Base64 encoding of `token`. A member may generate a
         token only for a device their own key registered; the owner may
         generate one for any device. Portal-issued tokens skip public IP
         policy and brute-force lockout because the device address is not
-        available.
+        available. A permanent-offline device's token has `dvt:
+        "permanent_offline"` with `exp: 0`, `vun: 0` and `grc: 0`.
       security:
         - CookieAuth: []
       parameters:
@@ -3007,6 +3087,7 @@ paths:
                       plan_name: { type: string }
                       valid_until: { type: string, format: date-time }
                       updates_until: { type: string, format: date-time }
+                      device_type: { type: string, enum: [online_renewable, permanent_offline] }
                       features: { type: object }
                       token:
                         type: string
@@ -10241,6 +10322,14 @@ components:
         device_seat_id:
           type: string
           description: Device-seat id for device-scoped licenses; absent for license-scoped activations.
+        device_type:
+          type: string
+          enum: [online_renewable, permanent_offline]
+          description: |
+            Activation device type. `permanent_offline` devices never
+            expire after activation, carry no `valid_until` (and
+            `grace_days: 0`), and cannot be deleted or converted back.
+            Older servers omit the field; treat it as `online_renewable`.
         token:
           type: string
           description: |
@@ -10263,6 +10352,7 @@ components:
             | `iat`, `exp` | issued at; how long the client may stay offline before verifying again. `exp` is a check-in interval, not the license term, and never later than `vun` plus grace |
             | `vun` | when the license itself lapses, or for a device-seat token the earlier of the seat and license deadlines; absent = no expiry |
             | `dsid` | device-seat id bound to a device-scoped token; absent for legacy license-scoped tokens |
+            | `dvt` | `permanent_offline` for a permanent-offline device; absent for online-renewable tokens. A permanent token has `exp: 0`, `vun: 0` and `grc: 0` and never expires |
             | `upd` | end of the maintenance period: install only releases published at or before this instant; absent = no separate limit |
             | `grc` | grace days after `vun`; 0 for an activation-started term, a canceled license, or a trial that Stripe does not bill and whose plan names no fallback plan; at least 1 for a trial whose plan names a fallback plan, until it moves |
             | `nce` | per-issuance nonce; the request's `nonce` when supplied, otherwise generated by the server |
@@ -10747,6 +10837,14 @@ components:
         license_id: { type: string, format: uuid }
         identifier: { type: string }
         identifier_type: { type: string, enum: [device, user] }
+        device_type:
+          type: string
+          enum: [online_renewable, permanent_offline]
+          description: Permanent-offline devices never expire and cannot be deleted or converted back.
+        converted_at:
+          type: string
+          format: date-time
+          description: When the activation was converted to permanent offline; absent for online-renewable devices.
         label: { type: string }
         ip_address: { type: string, description: First successful activation IP; kept for compatibility }
         last_ip:

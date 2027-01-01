@@ -163,8 +163,9 @@ func (s *Store) DeactivateDeviceWithTransferPolicy(ctx context.Context, licenseI
 		IdentifierType string `bun:"identifier_type"`
 		SeatID         string `bun:"seat_id"`
 		DeviceSeatID   string `bun:"device_seat_id"`
+		DeviceType     string `bun:"device_type"`
 	}
-	err = tx.NewRaw(`SELECT id, identifier_type, COALESCE(seat_id, '') AS seat_id,
+	err = tx.NewRaw(`SELECT id, identifier_type, device_type, COALESCE(seat_id, '') AS seat_id,
 		COALESCE(device_seat_id, '') AS device_seat_id
 		FROM activations WHERE license_id = ? AND identifier = ? FOR UPDATE`,
 		licenseID, identifier).Scan(ctx, &act)
@@ -173,6 +174,9 @@ func (s *Store) DeactivateDeviceWithTransferPolicy(ctx context.Context, licenseI
 	}
 	if err != nil {
 		return nil, err
+	}
+	if act.DeviceType == model.DeviceTypePermanentOffline {
+		return nil, ErrActivationPermanent
 	}
 
 	result := &DeviceTransferResult{

@@ -9,6 +9,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/tabloy/keygate/internal/ippolicy"
+	"github.com/tabloy/keygate/internal/license"
 	"github.com/tabloy/keygate/internal/model"
 )
 
@@ -83,6 +84,7 @@ type DeviceSeatActivation struct {
 	SeatCreated       bool
 	MovedToMember     bool
 	IPChanged         bool
+	DeviceType        string
 	LicenseValidUntil *time.Time
 }
 
@@ -159,16 +161,6 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 		return nil, ErrDeviceSeatInvalidTerm
 	}
 
-	if key != "" {
-		heldKey, err := keyHeldIn(ctx, tx, act.LicenseID, act.SeatID, key)
-		if err != nil {
-			return nil, err
-		}
-		if !heldKey {
-			return nil, ErrKeyRevoked
-		}
-	}
-
 	// Keep the existing activation ownership checks. An owner's key may see
 	// every device; a member's key may only use its own devices, with the
 	// legacy pre-member-key move still allowed once.
@@ -176,18 +168,21 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 		ID                 string         `bun:"id"`
 		SeatID             sql.NullString `bun:"seat_id"`
 		PredatesMemberKeys bool           `bun:"predates_member_keys"`
+		DeviceType         string         `bun:"device_type"`
 	}
 	if err := tx.NewRaw(`
-		SELECT id, seat_id, predates_member_keys
+		SELECT id, seat_id, predates_member_keys, device_type
 		FROM activations
 		WHERE license_id = ? AND identifier = ?
 		FOR UPDATE`, act.LicenseID, act.Identifier).Scan(ctx, &existing); err != nil {
 		return nil, err
 	}
 	existingActivation := len(existing) > 0
+	existingDeviceType := ""
 	moved := false
 	if existingActivation {
 		act.ID = existing[0].ID
+		existingDeviceType = existing[0].DeviceType
 		holder := existing[0].SeatID
 		switch {
 		case key == "" || act.SeatID == "" || holder.String == act.SeatID:
@@ -196,6 +191,37 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 			return nil, ErrDeviceHeld
 		default:
 			moved = true
+		}
+	}
+
+	if key != "" {
+		heldKey, err := keyHeldIn(ctx, tx, act.LicenseID, act.SeatID, key)
+		if err != nil {
+			return nil, err
+		}
+		if !heldKey {
+			// A permanent-offline device never expires: its key stays
+			// usable for re-activation even after the licence has
+			// lapsed, as long as the key still belongs to this licence
+			// or the member seat that holds the device.
+			if existingDeviceType != model.DeviceTypePermanentOffline {
+				return nil, ErrKeyRevoked
+			}
+			var knownKey bool
+			if err := tx.NewRaw(`SELECT EXISTS (
+				SELECT 1 FROM licenses
+				WHERE id = ? AND (key_hash = ? OR license_key = ?)
+				UNION ALL
+				SELECT 1 FROM seats
+				WHERE license_id = ? AND member_key_hash = ? AND removed_at IS NULL
+				AND (? = '' OR id = ?))`,
+				act.LicenseID, license.HashKey(key), key,
+				act.LicenseID, license.HashKey(key), act.SeatID, act.SeatID).Scan(ctx, &knownKey); err != nil {
+				return nil, err
+			}
+			if !knownKey {
+				return nil, ErrKeyRevoked
+			}
 		}
 	}
 
@@ -220,7 +246,7 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 		previousIP := seat.LastIP
 		ipChanged := act.IPAddress != "" && act.IPAddress != previousIP
 		deadline := model.DeviceSeatEffectiveDeadline(seat.ValidUntil, licRow.ValidUntil)
-		if deviceSeatExpired(now, deadline, graceDays) {
+		if existingDeviceType != model.DeviceTypePermanentOffline && deviceSeatExpired(now, deadline, graceDays) {
 			return nil, ErrDeviceSeatExpired
 		}
 
@@ -263,11 +289,16 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 				seat.LastIP = act.IPAddress
 				seat.LastSeenAt = &now
 			}
+			deviceType := existingDeviceType
+			if deviceType == "" {
+				deviceType = model.DeviceTypeOnlineRenewable
+			}
 			return &DeviceSeatActivation{
 				Seat:              &seat,
 				AlreadyActivated:  true,
 				MovedToMember:     moved,
 				IPChanged:         ipChanged,
+				DeviceType:        deviceType,
 				LicenseValidUntil: licRow.ValidUntil,
 			}, nil
 		}
@@ -295,6 +326,7 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 		return &DeviceSeatActivation{
 			Seat:              &seat,
 			IPChanged:         ipChanged,
+			DeviceType:        model.DeviceTypeOnlineRenewable,
 			LicenseValidUntil: licRow.ValidUntil,
 		}, nil
 	}
@@ -392,6 +424,7 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 	return &DeviceSeatActivation{
 		Seat:              &seat,
 		SeatCreated:       true,
+		DeviceType:        model.DeviceTypeOnlineRenewable,
 		LicenseValidUntil: licRow.ValidUntil,
 	}, nil
 }
@@ -399,7 +432,8 @@ func (s *Store) ActivateDeviceSeatForKey(ctx context.Context, act *model.Activat
 // VerifyDeviceSeat locks the seat binding, checks its revocation and deadline
 // against the database clock, and touches both the seat and activation. It
 // returns the seat and the licence-wide deadline read in the same transaction.
-func (s *Store) VerifyDeviceSeat(ctx context.Context, licenseID, activationID, seatID, identifier, ip string, graceDays int) (*model.DeviceSeat, *time.Time, error) {
+func (s *Store) VerifyDeviceSeat(ctx context.Context, licenseID, activationID, seatID, identifier, ip string, graceDays int, permanentOfflineFlag ...bool) (*model.DeviceSeat, *time.Time, error) {
+	permanentOffline := len(permanentOfflineFlag) > 0 && permanentOfflineFlag[0]
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -440,7 +474,7 @@ func (s *Store) VerifyDeviceSeat(ctx context.Context, licenseID, activationID, s
 	}
 
 	deadline := model.DeviceSeatEffectiveDeadline(seat.ValidUntil, licRow.ValidUntil)
-	if deviceSeatExpired(licRow.Now, deadline, graceDays) {
+	if !permanentOffline && deviceSeatExpired(licRow.Now, deadline, graceDays) {
 		return nil, nil, ErrDeviceSeatExpired
 	}
 

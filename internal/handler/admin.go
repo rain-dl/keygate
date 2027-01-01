@@ -3899,10 +3899,20 @@ func (h *AdminHandler) DeleteActivation(c *gin.Context) {
 		response.NotFound(c, "activation not found")
 		return
 	}
+	if act.IsPermanentOffline() {
+		response.Err(c, 409, "PERMANENT_OFFLINE_UNDELETABLE",
+			"permanent offline devices cannot be deleted")
+		return
+	}
 	if err := h.Store.DeleteActivationByID(c, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// Removed meanwhile by another call, which reports it.
 			response.NotFound(c, "activation not found")
+			return
+		}
+		if errors.Is(err, store.ErrActivationPermanent) {
+			response.Err(c, 409, "PERMANENT_OFFLINE_UNDELETABLE",
+				"permanent offline devices cannot be deleted")
 			return
 		}
 		response.Internal(c, err)

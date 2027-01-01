@@ -38,6 +38,7 @@ const CLEANUP_REASONS = new Set<LicenseCleanupReason>([
   "suspended",
   "payment_record",
   "subscription_record",
+  "permanent_offline_device",
   "invalid_status",
   "not_found",
   "out_of_scope",

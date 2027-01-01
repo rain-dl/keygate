@@ -38,6 +38,8 @@ func (e *LicenseNotDeletableError) Error() string {
 		return "license has a payment record"
 	case model.LicenseCleanupReasonSubscriptionRecord:
 		return "license has a subscription record"
+	case model.LicenseCleanupReasonPermanentOffline:
+		return "license has a permanent offline device"
 	default:
 		return "license is not deletable"
 	}
@@ -249,6 +251,7 @@ type licenseCleanupRow struct {
 	DeviceSeatCount         int        `bun:"device_seat_count"`
 	ActiveSessionCount      int        `bun:"active_session_count"`
 	HasSubscription         bool       `bun:"has_subscription"`
+	HasPermanentOffline     bool       `bun:"has_permanent_offline"`
 }
 
 func (r *licenseCleanupRow) license() *model.License {
@@ -449,6 +452,7 @@ func loadLicenseCleanupRows(ctx context.Context, db bun.IDB, f LicenseCleanupFil
 		ColumnExpr("(SELECT COUNT(*) FROM device_seats AS ds WHERE ds.license_id = l.id)::int AS device_seat_count").
 		ColumnExpr("(SELECT COUNT(*) FROM floating_sessions AS fs WHERE fs.license_id = l.id AND fs.expires_at > now())::int AS active_session_count").
 		ColumnExpr("EXISTS (SELECT 1 FROM subscriptions AS sub WHERE sub.license_id = l.id) AS has_subscription").
+		ColumnExpr("EXISTS (SELECT 1 FROM activations AS pa WHERE pa.license_id = l.id AND pa.device_type = 'permanent_offline') AS has_permanent_offline").
 		Where("l.product_id = ?", productID)
 
 	if planID := strings.TrimSpace(f.PlanID); planID != "" {
@@ -522,6 +526,9 @@ func (s *Store) PreviewLicenseCleanup(ctx context.Context, f LicenseCleanupFilte
 		row.LicenseKeyEncrypted = nil
 
 		assessment := model.AssessLicenseCleanup(lic, row.HasSubscription, now)
+		if row.HasPermanentOffline {
+			assessment = model.LicenseCleanupAssessment{Reason: model.LicenseCleanupReasonPermanentOffline}
+		}
 		preview.Total++
 		preview.ByStatus[row.Status]++
 		preview.ByType[typ]++
@@ -676,6 +683,9 @@ func (s *Store) CleanupLicenses(ctx context.Context, input LicenseCleanupBulkInp
 				continue
 			}
 			assessment := model.AssessLicenseCleanup(row.license(), row.HasSubscription, now)
+			if row.HasPermanentOffline {
+				assessment = model.LicenseCleanupAssessment{Reason: model.LicenseCleanupReasonPermanentOffline}
+			}
 			if assessment.Deletable {
 				eligibleIDs = append(eligibleIDs, row.ID)
 				eligibleSet[row.ID] = true
@@ -891,6 +901,16 @@ func (s *Store) deleteLicenseIn(ctx context.Context, tx bun.IDB, id string, meta
 		return nil, err
 	}
 	assessment := model.AssessLicenseCleanup(lic, hasSubscription, now)
+	hasPermanent, err := tx.NewSelect().Model((*model.Activation)(nil)).
+		Where("license_id = ?", id).
+		Where("device_type = ?", model.DeviceTypePermanentOffline).
+		Exists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if hasPermanent {
+		assessment = model.LicenseCleanupAssessment{Reason: model.LicenseCleanupReasonPermanentOffline}
+	}
 	if !assessment.Deletable {
 		return nil, &LicenseNotDeletableError{Reason: assessment.Reason}
 	}

@@ -333,7 +333,7 @@ func (s *Store) RotateLicenseKey(ctx context.Context, licenseID string) (string,
 		return "", nil, err
 	}
 	var removed []*model.Activation
-	if err := tx.NewRaw("DELETE FROM activations WHERE license_id = ? AND seat_id IS NULL RETURNING *",
+	if err := tx.NewRaw("DELETE FROM activations WHERE license_id = ? AND seat_id IS NULL AND device_type <> 'permanent_offline' RETURNING *",
 		licenseID).Scan(ctx, &removed); err != nil {
 		return "", nil, err
 	}
@@ -385,7 +385,7 @@ func (s *Store) ChangeLicenseKey(ctx context.Context, licenseID, rawKey string) 
 		Exec(ctx); err != nil {
 		return "", nil, false, err
 	}
-	if err := tx.NewRaw("DELETE FROM activations WHERE license_id = ? AND seat_id IS NULL RETURNING *",
+	if err := tx.NewRaw("DELETE FROM activations WHERE license_id = ? AND seat_id IS NULL AND device_type <> 'permanent_offline' RETURNING *",
 		licenseID).Scan(ctx, &removed); err != nil {
 		return "", nil, false, err
 	}
@@ -446,7 +446,7 @@ func (s *Store) RotateMemberKey(ctx context.Context, seatID string) (string, []*
 		return "", nil, err
 	}
 	var removed []*model.Activation
-	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? RETURNING *", seatID).Scan(ctx, &removed); err != nil {
+	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? AND device_type <> 'permanent_offline' RETURNING *", seatID).Scan(ctx, &removed); err != nil {
 		return "", nil, err
 	}
 	if _, err := tx.NewRaw("DELETE FROM floating_sessions WHERE seat_id = ?", seatID).Exec(ctx); err != nil {
@@ -520,7 +520,7 @@ func (s *Store) ClearSeatLeftovers(ctx context.Context, seatID string) ([]*model
 		return nil, false, err
 	}
 	var devices []*model.Activation
-	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? RETURNING *", seatID).Scan(ctx, &devices); err != nil {
+	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? AND device_type <> 'permanent_offline' RETURNING *", seatID).Scan(ctx, &devices); err != nil {
 		return nil, false, err
 	}
 	res, err := tx.NewRaw("DELETE FROM floating_sessions WHERE seat_id = ?", seatID).Exec(ctx)

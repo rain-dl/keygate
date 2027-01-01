@@ -271,7 +271,7 @@ func (s *Store) AddSeatWithinLimit(ctx context.Context, seat *model.Seat, maxSea
 		// removed by an older version (during a rolling upgrade) kept
 		// them, and coming back must not bring that key back to life.
 		var stale []*model.Activation
-		if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? RETURNING *", removed.ID).Scan(ctx, &stale); err != nil {
+		if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? AND device_type <> 'permanent_offline' RETURNING *", removed.ID).Scan(ctx, &stale); err != nil {
 			return "", nil, err
 		}
 		if _, err := tx.NewRaw("DELETE FROM floating_sessions WHERE seat_id = ?", removed.ID).Exec(ctx); err != nil {
@@ -519,7 +519,7 @@ func (s *Store) RollbackSeatAccept(ctx context.Context, seatID string) ([]*model
 		return nil, err
 	}
 	var removed []*model.Activation
-	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? RETURNING *", seatID).Scan(ctx, &removed); err != nil {
+	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? AND device_type <> 'permanent_offline' RETURNING *", seatID).Scan(ctx, &removed); err != nil {
 		return nil, err
 	}
 	if _, err := tx.NewRaw("DELETE FROM floating_sessions WHERE seat_id = ?", seatID).Exec(ctx); err != nil {
@@ -650,7 +650,7 @@ func (s *Store) RemoveSeat(ctx context.Context, id string) ([]*model.Activation,
 		return nil, false, err
 	}
 	var removed []*model.Activation
-	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? RETURNING *", id).Scan(ctx, &removed); err != nil {
+	if err := tx.NewRaw("DELETE FROM activations WHERE seat_id = ? AND device_type <> 'permanent_offline' RETURNING *", id).Scan(ctx, &removed); err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.NewRaw("DELETE FROM floating_sessions WHERE seat_id = ?", id).Exec(ctx); err != nil {

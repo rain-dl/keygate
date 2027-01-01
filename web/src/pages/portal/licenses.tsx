@@ -434,6 +434,115 @@ function TokenOutput({ token }: { token: string }) {
   )
 }
 
+function DeviceTypeBadge({ deviceType }: { deviceType?: string }) {
+  const { t } = useI18n()
+  const permanent = deviceType === "permanent_offline"
+  return (
+    <Badge variant={permanent ? "secondary" : "outline"} className="text-xs">
+      {t(permanent ? "portal.deviceTypePermanent" : "portal.deviceTypeOnline")}
+    </Badge>
+  )
+}
+
+function ConvertPermanentDialog({
+  license,
+  activation,
+  onClose,
+  onConverted,
+}: {
+  license: PortalLicense
+  activation: Activation
+  onClose: () => void
+  onConverted: (result: { identifier: string; token: string }) => void
+}) {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const [step, setStep] = useState<"warning" | "password">("warning")
+  const [password, setPassword] = useState("")
+  const convertMut = useMutation({
+    mutationFn: () => portal.convertPermanent(license.license_key, activation.id, password),
+    meta: { ownErrors: true },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["portal", "activations", license.id] })
+      qc.invalidateQueries({ queryKey: ["portal", "licenses"] })
+      onConverted({ identifier: activation.identifier, token: res.token_base64 })
+    },
+    onError: (e: Error) => {
+      const code = errorCode(e)
+      showToast(
+        code === "INVALID_PASSWORD"
+          ? t("portal.convertPermanentWrongPassword")
+          : code === "PASSWORD_NOT_SET"
+            ? t("portal.convertPermanentPasswordNotSet")
+            : code === "ALREADY_PERMANENT_OFFLINE"
+              ? t("portal.convertPermanentAlready")
+              : changedElsewhere(e)
+                ? t("portal.changedElsewhere")
+                : e.message,
+        "error",
+      )
+    },
+  })
+  const submit = () => {
+    if (password && !convertMut.isPending) convertMut.mutate()
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {step === "warning" ? t("portal.convertPermanentWarningTitle") : t("portal.convertPermanentConfirmTitle")}
+          </DialogTitle>
+          <DialogDescription>
+            {step === "warning"
+              ? t("portal.convertPermanentWarningDesc")
+              : t("portal.convertPermanentConfirmDesc").replace("{device}", activation.label || activation.identifier)}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          {step === "warning" ? (
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={onClose}>
+                {t("common.cancel")}
+              </Button>
+              <Button onClick={() => setStep("password")}>{t("portal.convertPermanentContinue")}</Button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="convert-permanent-password">{t("portal.convertPermanentPassword")}</Label>
+                <Input
+                  id="convert-permanent-password"
+                  type="password"
+                  autoFocus
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submit()
+                  }}
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={onClose}>
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  className="bg-destructive text-white hover:bg-destructive/90"
+                  disabled={!password || convertMut.isPending}
+                  onClick={submit}
+                >
+                  {convertMut.isPending ? t("common.loading") : t("portal.convertPermanentSubmit")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function OfflineTokenDialog({
   title,
   description,
@@ -594,6 +703,8 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
     license.plan?.license_model !== "floating"
   const [showManualRegister, setShowManualRegister] = useState(false)
   const [checkTokenResult, setCheckTokenResult] = useState<{ identifier: string; token: string } | null>(null)
+  const [converting, setConverting] = useState<Activation | null>(null)
+  const [convertedResult, setConvertedResult] = useState<{ identifier: string; token: string } | null>(null)
 
   const actQuery = useQuery({
     queryKey: ["portal", "activations", license.id, license.license_key],
@@ -661,11 +772,21 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
                     <code className="text-xs truncate">{act.identifier}</code>
                     {act.label && <span className="text-muted-foreground text-xs">({act.label})</span>}
                     <span className="text-xs text-muted-foreground capitalize">{act.identifier_type}</span>
+                    <DeviceTypeBadge deviceType={act.device_type} />
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {t("portal.lastVerified")} {formatDate(act.last_verified)}
-                    {!ownOnly && act.member_email && ` · ${t("portal.deviceOfMember", { email: act.member_email })}`}
-                  </p>
+                  {act.device_type !== "permanent_offline" ? (
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {t("portal.lastVerified")} {formatDate(act.last_verified)}
+                      {!ownOnly && act.member_email && ` · ${t("portal.deviceOfMember", { email: act.member_email })}`}
+                    </p>
+                  ) : (
+                    !ownOnly &&
+                    act.member_email && (
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {t("portal.deviceOfMember", { email: act.member_email })}
+                      </p>
+                    )
+                  )}
                 </div>
               </div>
             ))}
@@ -709,13 +830,28 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
                   <code className="text-xs truncate">{act.identifier}</code>
                   {act.label && <span className="text-muted-foreground text-xs">({act.label})</span>}
                   <span className="text-xs text-muted-foreground capitalize">{act.identifier_type}</span>
+                  <DeviceTypeBadge deviceType={act.device_type} />
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {t("portal.lastVerified")} {formatDate(act.last_verified)}
-                  {!ownOnly && act.member_email && ` · ${t("portal.deviceOfMember", { email: act.member_email })}`}
-                </p>
+                {act.device_type !== "permanent_offline" ? (
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {t("portal.lastVerified")} {formatDate(act.last_verified)}
+                    {!ownOnly && act.member_email && ` · ${t("portal.deviceOfMember", { email: act.member_email })}`}
+                  </p>
+                ) : (
+                  !ownOnly &&
+                  act.member_email && (
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {t("portal.deviceOfMember", { email: act.member_email })}
+                    </p>
+                  )
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {offlineEnabled && act.device_type !== "permanent_offline" && (
+                  <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setConverting(act)}>
+                    {t("portal.convertPermanent")}
+                  </Button>
+                )}
                 {offlineEnabled && (
                   <Button
                     variant="outline"
@@ -729,19 +865,21 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
                       : t("portal.generateCheckToken")}
                   </Button>
                 )}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 shrink-0 text-destructive"
-                  disabled={removeMut.isPending && removeMut.variables === act.id}
-                  onClick={() => {
-                    setRemoving(act)
-                    setConfirming(true)
-                  }}
-                  aria-label={t("portal.removeDevice")}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+                {act.device_type !== "permanent_offline" && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 shrink-0 text-destructive"
+                    disabled={removeMut.isPending && removeMut.variables === act.id}
+                    onClick={() => {
+                      setRemoving(act)
+                      setConfirming(true)
+                    }}
+                    aria-label={t("portal.removeDevice")}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
             </div>
           ))}
@@ -769,12 +907,31 @@ function ActivationsSection({ license }: { license: PortalLicense }) {
       </AlertDialog>
 
       {showManualRegister && <ManualRegisterDialog license={license} onClose={() => setShowManualRegister(false)} />}
+      {converting && (
+        <ConvertPermanentDialog
+          license={license}
+          activation={converting}
+          onClose={() => setConverting(null)}
+          onConverted={(result) => {
+            setConvertedResult(result)
+            setConverting(null)
+          }}
+        />
+      )}
       {checkTokenResult && (
         <OfflineTokenDialog
           title={t("portal.checkTokenDialogTitle")}
           description={`${checkTokenResult.identifier} · ${t("portal.checkTokenDesc")}`}
           token={checkTokenResult.token}
           onClose={() => setCheckTokenResult(null)}
+        />
+      )}
+      {convertedResult && (
+        <OfflineTokenDialog
+          title={t("portal.convertPermanentDialogTitle")}
+          description={`${convertedResult.identifier} · ${t("portal.convertPermanentDone")}`}
+          token={convertedResult.token}
+          onClose={() => setConvertedResult(null)}
         />
       )}
     </div>

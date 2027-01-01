@@ -173,6 +173,42 @@ customer-portal ownership information, not part of the license identity.
   lifecycle, activation limits, device seats, floating-plan refusal, webhooks
   and audit still apply.
 
+### Device types
+
+Every activation has a `device_type`: `online_renewable` (the default for
+manually registered and SDK-activated devices) follows the license term,
+online renewal and grace period as before. `permanent_offline` is chosen
+explicitly for a device that must keep working in a fully offline
+environment after activation:
+
+- Its signed token has `dvt: "permanent_offline"`, `exp: 0`, `vun: 0` and
+  `grc: 0`. It never expires and `POST /license/verify` keeps issuing the
+  same non-expiring token even after the license itself lapses, is
+  suspended, revoked or its plan becomes floating. A device-seat temporary
+  deadline no longer applies to it.
+- It can be produced only by `POST
+  /portal/licenses/:license_key/activations/:activation_id/convert-permanent`
+  (standard plans only) from an `online_renewable` activation. The request
+  body carries the signed-in account's `password`; an account without a
+  password answers `403 PASSWORD_NOT_SET` and a wrong password answers
+  `403 INVALID_PASSWORD`. The response mirrors the verification result for
+  the device (with `device_type: "permanent_offline"`, no `valid_until` and
+  `grace_days: 0`), adds `token_base64`, and includes the updated
+  `activation` row.
+- Conversion is irreversible (`409 ALREADY_PERMANENT_OFFLINE` on a second
+  attempt) and non-refundable, and it remains in effect even when a later
+  hardware change causes the device identifier to change. The portal
+  warning and password confirmation make this explicit before conversion.
+  The activation records the conversion timestamp as `converted_at`; the
+  portal hides the last-verified line for permanent-offline devices.
+- A `permanent_offline` activation cannot be deleted: portal `DELETE
+  /portal/licenses/:license_key/activations/:activation_id`, admin
+  activation deletion and `POST /license/deactivate` answer `409
+  PERMANENT_OFFLINE_UNDELETABLE`. Batch cleanup, key rotation, revocation,
+  seat cleanup and license hard-deletion skip or protect it; a license that
+  holds a permanent-offline device is not eligible for permanent license
+  cleanup.
+
 ## License IP policy and audit
 
 IP policy, IP activity, and the new per-activation recent-IP fields are

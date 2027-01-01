@@ -48,12 +48,14 @@ func NewPortalActivationsHandler(s *store.Store, webhook *service.WebhookService
 // internal fields (license_id) but keeps anything useful for "which
 // device am I deleting" decisions.
 type portalActivationView struct {
-	ID             string    `json:"id"`
-	Identifier     string    `json:"identifier"`
-	IdentifierType string    `json:"identifier_type"`
-	Label          string    `json:"label,omitempty"`
-	IPAddress      string    `json:"ip_address,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             string     `json:"id"`
+	Identifier     string     `json:"identifier"`
+	IdentifierType string     `json:"identifier_type"`
+	DeviceType     string     `json:"device_type"`
+	ConvertedAt    *time.Time `json:"converted_at,omitempty"`
+	Label          string     `json:"label,omitempty"`
+	IPAddress      string     `json:"ip_address,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 	// No omitempty: it does nothing on a struct, and this column has a
 	// default of now(), so the field is always present anyway.
 	LastVerified time.Time `json:"last_verified"`
@@ -61,6 +63,22 @@ type portalActivationView struct {
 	// device; both are absent for the owner's key.
 	SeatID      string `json:"seat_id,omitempty"`
 	MemberEmail string `json:"member_email,omitempty"`
+}
+
+func portalActivationViewOf(a *model.Activation) portalActivationView {
+	return portalActivationView{
+		ID:             a.ID,
+		Identifier:     a.Identifier,
+		IdentifierType: a.IdentifierType,
+		DeviceType:     a.DeviceType,
+		ConvertedAt:    a.ConvertedAt,
+		Label:          a.Label,
+		IPAddress:      a.IPAddress,
+		CreatedAt:      a.CreatedAt,
+		LastVerified:   a.LastVerified,
+		SeatID:         a.SeatID,
+		MemberEmail:    a.MemberEmail,
+	}
 }
 
 // PortalViewerSeat is the seat the signed-in address holds on the
@@ -282,6 +300,118 @@ func (h *PortalActivationsHandler) CheckToken(c *gin.Context) {
 	})
 }
 
+// POST /api/v1/portal/licenses/:license_key/activations/:activation_id/convert-permanent
+//
+// Converts one online-renewable device to permanent offline. The call
+// is irreversible and is re-authenticated with the signed-in user's
+// account password before any change is made. A permanent-offline
+// device never expires and can no longer be deleted or converted back.
+func (h *PortalActivationsHandler) ConvertPermanent(c *gin.Context) {
+	if h.licenseSvc == nil {
+		response.Internal(c, errors.New("license service unavailable"))
+		return
+	}
+	lic, viewer, ok := h.resolveOwnedLicense(c)
+	if !ok {
+		return
+	}
+	if lic.Plan != nil && lic.Plan.LicenseModel == "floating" {
+		response.Err(c, 409, "FLOATING_LICENSE",
+			"this license is floating: check out a seat with /license/floating/checkout instead")
+		return
+	}
+	activationID := strings.TrimSpace(c.Param("activation_id"))
+	if activationID == "" {
+		response.BadRequest(c, "activation_id is required")
+		return
+	}
+	rows, err := h.visibleDevices(c, lic, viewer)
+	if err != nil {
+		response.Internal(c, err)
+		return
+	}
+	var act *model.Activation
+	for _, a := range rows {
+		if a.ID == activationID {
+			act = a
+			break
+		}
+	}
+	if act == nil {
+		response.NotFound(c, "activation not found")
+		return
+	}
+	if act.IsPermanentOffline() {
+		response.Err(c, 409, "ALREADY_PERMANENT_OFFLINE",
+			"this device is already permanent offline")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Password == "" {
+		response.BadRequest(c, "password is required")
+		return
+	}
+	uidVal, _ := c.Get("user_id")
+	userID, _ := uidVal.(string)
+	if userID == "" {
+		response.Unauthorized(c, "unauthorized")
+		return
+	}
+	user, err := h.store.FindUserByID(c.Request.Context(), userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			response.Unauthorized(c, "unauthorized")
+			return
+		}
+		response.Internal(c, err)
+		return
+	}
+	if user.PasswordHash == "" {
+		response.Err(c, 403, "PASSWORD_NOT_SET",
+			"set a password in account settings before converting a device to permanent offline")
+		return
+	}
+	if !service.VerifyPassword(user.PasswordHash, req.Password) {
+		response.Err(c, 403, "INVALID_PASSWORD", "password is incorrect")
+		return
+	}
+
+	key := strings.TrimSpace(c.Param("license_key"))
+	result, updated, err := h.licenseSvc.ConvertToPermanentOffline(c.Request.Context(), lic, activationID, key)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrActivationAlreadyPermanent):
+			response.Err(c, 409, "ALREADY_PERMANENT_OFFLINE",
+				"this device is already permanent offline")
+		case errors.Is(err, sql.ErrNoRows):
+			response.NotFound(c, "activation not found")
+		default:
+			writeAppErr(c, err)
+		}
+		return
+	}
+	_ = h.store.FillMemberEmails(c.Request.Context(), []*model.Activation{updated})
+	h.store.Audit(c.Request.Context(), &model.AuditLog{
+		Entity: "activation", EntityID: activationID, Action: "converted_permanent_offline",
+		ActorType: "portal", ActorID: emailFromContext(c), IPAddress: c.ClientIP(), ProductID: lic.ProductID,
+		Changes: map[string]any{
+			"license_id": lic.ID, "identifier": updated.Identifier,
+			"device_type": model.DeviceTypePermanentOffline,
+		},
+	})
+	response.OK(c, struct {
+		*service.LicenseResult
+		Activation  portalActivationView `json:"activation"`
+		TokenBase64 string               `json:"token_base64"`
+	}{
+		LicenseResult: result,
+		Activation:    portalActivationViewOf(updated),
+		TokenBase64:   base64.StdEncoding.EncodeToString([]byte(result.Token)),
+	})
+}
+
 // GET /api/v1/portal/licenses/:license_key/activations
 func (h *PortalActivationsHandler) List(c *gin.Context) {
 	lic, viewer, ok := h.resolveOwnedLicense(c)
@@ -299,17 +429,10 @@ func (h *PortalActivationsHandler) List(c *gin.Context) {
 	}
 	out := make([]portalActivationView, 0, len(rows))
 	for _, a := range rows {
-		out = append(out, portalActivationView{
-			ID:             a.ID,
-			Identifier:     a.Identifier,
-			IdentifierType: a.IdentifierType,
-			Label:          a.Label,
-			IPAddress:      a.IPAddress,
-			CreatedAt:      a.CreatedAt,
-			LastVerified:   a.LastVerified,
-			SeatID:         a.SeatID,
-			MemberEmail:    a.MemberEmail,
-		})
+		if a.DeviceType == "" {
+			a.DeviceType = model.DeviceTypeOnlineRenewable
+		}
+		out = append(out, portalActivationViewOf(a))
 	}
 	response.OK(c, gin.H{"activations": response.Array(out), "max": maxActivationsForLicense(lic)})
 }
@@ -346,11 +469,21 @@ func (h *PortalActivationsHandler) Delete(c *gin.Context) {
 		response.NotFound(c, "activation not found")
 		return
 	}
+	if removed.IsPermanentOffline() {
+		response.Err(c, 409, "PERMANENT_OFFLINE_UNDELETABLE",
+			"permanent offline devices cannot be deleted")
+		return
+	}
 
 	if err := h.store.DeleteActivationByID(c.Request.Context(), activationID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// Race: activation was already gone. Treat as success.
 			response.OK(c, gin.H{"status": "deleted"})
+			return
+		}
+		if errors.Is(err, store.ErrActivationPermanent) {
+			response.Err(c, 409, "PERMANENT_OFFLINE_UNDELETABLE",
+				"permanent offline devices cannot be deleted")
 			return
 		}
 		response.Internal(c, err)

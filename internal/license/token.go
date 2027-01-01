@@ -64,6 +64,11 @@ type VerifyToken struct {
 	// DeviceSeatID binds a device-scoped token to its durable seat. It is
 	// omitted for legacy licence-scoped tokens.
 	DeviceSeatID string `json:"dsid,omitempty"`
+	// DeviceType lets an offline client tell a permanent-offline token
+	// (exp and vun omitted/zero: never expires) from the ordinary
+	// online-renewable token. Omitted for online-renewable tokens so older
+	// clients keep seeing the payload they already know.
+	DeviceType string `json:"dvt,omitempty"`
 }
 
 // PrivateKeyFromHex parses a 32-byte ed25519 seed (64 hex chars) and

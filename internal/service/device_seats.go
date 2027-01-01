@@ -21,7 +21,8 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 	act := &model.Activation{
 		LicenseID: lic.ID, Identifier: in.Identifier,
 		IdentifierType: in.IdentifierType, Label: in.Label,
-		IPAddress: in.IPAddress, SeatID: seatID,
+		DeviceType: model.DeviceTypeOnlineRenewable,
+		IPAddress:  in.IPAddress, SeatID: seatID,
 	}
 	grace := s.effectiveGraceDays(lic)
 	outcome, err := s.store.ActivateDeviceSeatForKey(ctx, act, max, in.LicenseKey, grace, in.Portal)
@@ -78,7 +79,18 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 	}
 
 	deadline := model.DeviceSeatEffectiveDeadline(outcome.Seat.ValidUntil, outcome.LicenseValidUntil)
-	token, _, err := s.signTokenWithPolicyKey(ctx, lic, in.Identifier, in.Nonce, &deadline, grace, outcome.Seat.ID, in.LicenseKey)
+	signedAct := *act
+	signedAct.DeviceSeatID = outcome.Seat.ID
+	signedAct.DeviceType = outcome.DeviceType
+	if signedAct.DeviceType == "" {
+		signedAct.DeviceType = model.DeviceTypeOnlineRenewable
+	}
+	var token string
+	if signedAct.IsPermanentOffline() {
+		token, _, err = s.signPermanentToken(ctx, lic, &signedAct, in.Nonce, in.LicenseKey)
+	} else {
+		token, _, err = s.signTokenWithPolicyKey(ctx, lic, in.Identifier, in.Nonce, &deadline, grace, outcome.Seat.ID, in.LicenseKey)
+	}
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -106,6 +118,9 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 			})
 		}
 		middleware.LicenseActivations.WithLabelValues(lic.ProductID, "already_activated").Inc()
+		if signedAct.IsPermanentOffline() {
+			return s.permanentResult(lic, &signedAct, "already_activated", token), nil
+		}
 		return s.licenseResult(lic, "already_activated", token,
 			&deadline, lic.EffectiveUpdatesUntil(), outcome.Seat.ID, grace), nil
 	}
@@ -140,11 +155,14 @@ func (s *LicenseService) activateDeviceSeat(ctx context.Context, lic *model.Lice
 		})
 	}
 
+	if signedAct.IsPermanentOffline() {
+		return s.permanentResult(lic, &signedAct, "activated", token), nil
+	}
 	return s.licenseResult(lic, "activated", token,
 		&deadline, lic.EffectiveUpdatesUntil(), outcome.Seat.ID, grace), nil
 }
 
-func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.License, in VerifyInput) (*VerifyResult, error) {
+func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.License, in VerifyInput, permanent bool) (*VerifyResult, error) {
 	fail := func(outcome string) (*VerifyResult, error) {
 		middleware.LicenseVerifications.WithLabelValues(lic.ProductID, outcome).Inc()
 		locked := s.recordFailureFor(in.IPAddress, in.Portal)
@@ -165,16 +183,21 @@ func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.Licens
 	grace := s.effectiveGraceDays(lic)
 	previousIP := act.LastIP
 	seat, licenseUntil, err := s.store.VerifyDeviceSeat(
-		ctx, lic.ID, act.ID, act.DeviceSeatID, in.Identifier, in.IPAddress, grace,
+		ctx, lic.ID, act.ID, act.DeviceSeatID, in.Identifier, in.IPAddress, grace, permanent,
 	)
 	if err != nil {
 		return fail("unusable")
 	}
 
 	deadline := model.DeviceSeatEffectiveDeadline(seat.ValidUntil, licenseUntil)
-	token, _, err := s.signTokenWithPolicyKey(
-		ctx, lic, in.Identifier, in.Nonce, &deadline, grace, seat.ID, in.LicenseKey,
-	)
+	var token string
+	if permanent {
+		token, _, err = s.signPermanentToken(ctx, lic, act, in.Nonce, in.LicenseKey)
+	} else {
+		token, _, err = s.signTokenWithPolicyKey(
+			ctx, lic, in.Identifier, in.Nonce, &deadline, grace, seat.ID, in.LicenseKey,
+		)
+	}
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -190,6 +213,9 @@ func (s *LicenseService) verifyDeviceSeat(ctx context.Context, lic *model.Licens
 		})
 	}
 
+	if permanent {
+		return s.permanentResult(lic, act, lic.Status, token), nil
+	}
 	return s.licenseResult(lic, lic.Status, token,
 		&deadline, lic.EffectiveUpdatesUntil(), seat.ID, grace), nil
 }
